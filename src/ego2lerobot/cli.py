@@ -182,11 +182,12 @@ def run(args) -> None:
             info["grasp_events"] = events_between(events, seg.start, seg.end, track.fps)
             episodes.append(Episode(video, camera, track, seg, task.strip(), info))
         print(f"{video.name}: {len(items)} {'steps' if action else 'episodes'}", flush=True)
-    write_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview)
+    write_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview,
+                  blur_faces=args.blur_faces)
     write_grasp_events(args.out, grasp)
     from .qc import write_report, write_run_log
     settings = {"segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds, "gap_seconds": 1.0,
-                "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width,
+                "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width, "blur_faces": args.blur_faces,
                 "rectify": args.rectify, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
@@ -283,6 +284,8 @@ def main(argv=None) -> None:
     r.add_argument("--width", type=int, default=640)
     r.add_argument("--step", type=int, default=2, help="keep every Nth frame (2: 30 → 15 fps)")
     r.add_argument("--preview", type=Path, help="folder for preview videos with the hand skeleton drawn")
+    r.add_argument("--blur-faces", action="store_true",
+                   help="blur faces (YuNet, MIT) in the delivered and preview frames; labels come from the original video")
     r.add_argument("--cache", type=Path, help="where hand detections are kept (default: OUT_cache)")
 
     d = sub.add_parser("detect", help="hand detections for one video")

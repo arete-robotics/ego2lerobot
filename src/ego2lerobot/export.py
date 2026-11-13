@@ -86,8 +86,9 @@ def remove_empty_dirs(root: Path) -> None:
 
 
 def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width: int = 640, step: int = 2,
-                  preview_dir: str | Path | None = None, previews: int = 12) -> dict:
-    """Write `episodes` to a fresh LeRobot dataset at `out`, keeping every `step`-th frame."""
+                  preview_dir: str | Path | None = None, previews: int = 12, blur_faces: bool = False) -> dict:
+    """Write `episodes` to a fresh LeRobot dataset at `out`, keeping every `step`-th frame. With `blur_faces`,
+    faces are blurred in the delivered and preview frames (labels come from the original video)."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     if not episodes:
@@ -101,6 +102,10 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
     dataset = LeRobotDataset.create(repo_id=repo_id, fps=fps, features=features(width, height), root=out,
                                     robot_type="human_hands", use_videos=True)
     every = max(1, len(episodes) // max(1, previews)) if preview_dir else 0
+    blurrer = None
+    if blur_faces:
+        from .privacy import FaceBlurrer
+        blurrer = FaceBlurrer(width, height)
     meta = []
     for n, ep in enumerate(episodes):
         if round(ep.track.fps / step) != fps or round(width * ep.track.height / ep.track.width / 2) * 2 != height:
@@ -114,10 +119,14 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
             from .stereo_video import h264_stream  # OpenH264 (BSD) when available rather than x264 (GPL)
             container = av.open(str(Path(preview_dir) / f"episode_{len(meta):06d}.mp4"), "w")
             writer = (container, h264_stream(container, fps, width, height))
-        for i, image in frames_between(ep.video, ep.segment.start, ep.segment.end, ep.track.fps, width, height):
-            if (i - ep.segment.start) % step:
-                continue
-            kp2d, kp3d, valid, ee = frame_labels(ep.track, i, ep.camera, width, height)
+        frames = [(i, image) for i, image in frames_between(ep.video, ep.segment.start, ep.segment.end, ep.track.fps,
+                                                            width, height) if not (i - ep.segment.start) % step]
+        labels = [frame_labels(ep.track, i, ep.camera, width, height) for i, _ in frames]
+        privacy = None
+        if blurrer:
+            from .privacy import hand_boxes
+            privacy = blurrer.episode([image for _, image in frames], [hand_boxes(l[0], l[2]) for l in labels])
+        for (i, image), (kp2d, kp3d, valid, ee) in zip(frames, labels):
             rows.append({
                 "observation.images.ego": image,
                 "observation.intrinsics": camera.vector(),
@@ -143,11 +152,14 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
         valid = np.array([r["observation.hands.valid"] for r in rows])
         meta.append({"episode_index": len(meta), "task": ep.task, "frames": len(rows),
                      "any_hand": round(float((valid.sum(1) > 0).mean()), 3), "two_hands": round(float((valid.sum(1) == 2).mean()), 3),
-                     "source": {"video": ep.video.name, "start_frame": ep.segment.start, "end_frame": ep.segment.end}, **ep.info})
+                     "source": {"video": ep.video.name, "start_frame": ep.segment.start, "end_frame": ep.segment.end},
+                     **({"privacy": privacy} if privacy else {}), **ep.info})
     dataset.finalize()
     remove_empty_dirs(out / "images")
     (out / "meta" / "episodes_info.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     summary = {"episodes": len(meta), "frames": sum(m["frames"] for m in meta), "fps": fps,
                "minutes": round(sum(m["frames"] for m in meta) / fps / 60, 1)}
+    if blurrer:
+        summary["faces_blurred_frames"] = sum(m["privacy"]["frames_blurred"] for m in meta if "privacy" in m)
     print(json.dumps(summary))
     return summary
