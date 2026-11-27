@@ -8,7 +8,7 @@ import av
 import numpy as np
 
 from .export import frames_between
-from .hands import HandTrack, model_path
+from .hands import HandTrack, model_path, sides_for
 
 RTMPOSE_URL = ("https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
                "rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.zip")
@@ -77,11 +77,7 @@ def _slots(result, width: int, height: int):
     handedness label are told apart by their position in the image."""
     hands = [(h[0].category_name == "Left", h[0].score, lms, w)
              for lms, w, h in zip(result.hand_landmarks, result.hand_world_landmarks, result.handedness)]
-    if len(hands) == 2 and hands[0][0] == hands[1][0]:
-        hands.sort(key=lambda h: np.mean([p.x for p in h[2]]))
-        sides = [0, 1]
-    else:
-        sides = [0 if h[0] else 1 for h in hands]
+    sides = sides_for([h[0] for h in hands], [float(np.mean([p.x for p in h[2]])) for h in hands])
     kp, world, score = np.zeros((2, 21, 2), np.float32), np.zeros((2, 21, 3), np.float32), np.zeros(2, np.float32)
     for side, (_, sc, lms, wlms) in zip(sides, hands):
         if sc > score[side]:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .hands import HandTrack
+from .hands import HandTrack, consistent_sides
 from .segments import find_segments, hand_runs
 
 DISCLAIMER = ("These are automatic checks of the pipeline's own output, with no ground truth. They point to likely "
@@ -266,6 +266,8 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
                 tracks[entry["name"]] = labels[entry["name"]].step_track()
             else:
                 tracks[entry["name"]] = HandTrack.load(tpath)
+                if settings.get("consistent_sides"):  # as `run` used it (the cache keeps MediaPipe's labels)
+                    tracks[entry["name"]] = consistent_sides(tracks[entry["name"]])[0]
     frames = _load_frames(dataset, stereo)
     if stereo:
         from . import stereo_qc
@@ -360,6 +362,7 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
     overall["dropped_segments"] = {"count": len(dropped), "by_reason": reasons}
     overall["flagged_episodes"] = sum(bool(e["flags"]) for e in report_eps)
     overall["faces"] = face_summary(settings, episodes)
+    overall["sides"] = side_summary(settings, entries)
     from . import __version__
     report = {
         "dataset": dataset.name, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -385,6 +388,20 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
                                "tracked": round(sum(a * b for a, b in known) / max(1, sum(b for _, b in known)), 3)}
         report["thresholds"]["head_pose_tracked"] = HEAD_TRACKED
     return report
+
+
+def side_summary(settings: dict, entries: list[dict]) -> dict | None:
+    """Left/right labels: made consistent along each tracked hand by `run` (hands.consistent_sides), and how much
+    that changed. None for stereo datasets and runs made before the step existed."""
+    if "consistent_sides" not in settings:
+        return None
+    if not settings["consistent_sides"]:
+        return {"enabled": False}
+    found = [e["sides"] for e in entries if e.get("sides")]
+    out = {"enabled": True, **{k: sum(f.get(k, 0) for f in found) for k in ("hand_frames", "relabelled",
+                                                                            "duplicates_dropped")}}
+    out["relabelled_share"] = round(out["relabelled"] / out["hand_frames"], 4) if out["hand_frames"] else None
+    return out
 
 
 def face_summary(settings: dict, episodes: list[dict]) -> dict:
@@ -426,6 +443,13 @@ def _num(x, unit="") -> str:
 
 def _clock(s) -> str:
     return "–" if s is None else f"{int(s // 60)}:{s % 60:04.1f}"
+
+
+def _sides(s: dict) -> str:
+    if not s.get("enabled"):
+        return "as MediaPipe gave them per frame (--raw-handedness)"
+    return (f"one label per tracked hand: {s['relabelled']} of {s['hand_frames']} detections "
+            f"({_pct(s['relabelled_share'])}) changed side, {s['duplicates_dropped']} duplicate detections dropped")
 
 
 def _faces(f: dict | None) -> str:
@@ -493,6 +517,7 @@ def to_markdown(r: dict, max_rows: int = 15) -> str:
              f"| Captions | {captions} |",
              f"| Caption check | {check} |",
              f"| Step lengths | {hist or '–'} |",
+             *([f"| Left/right labels | {_sides(o['sides'])} |"] if o.get("sides") else []),
              f"| Face blurring | {_faces(o.get('faces'))} |",
              f"| Dropped segments | {drop_text} |",
              f"| Episodes with warnings | {o['flagged_episodes']} of {o['episodes']} |", ""]

@@ -18,7 +18,7 @@ import av
 
 from .camera import Camera
 from .export import Episode, write_dataset
-from .hands import HandTrack, detect
+from .hands import HandTrack, consistent_sides, detect
 from .segments import find_segments, find_steps, merge_agreeing, spread
 from .signals import grasp_events
 from . import stereo_cli
@@ -129,9 +129,14 @@ def run(args) -> None:
             from .rectify import PinholeView
             view = PinholeView(camera, args.rectify)
         track = cached_track(video, cache, view)
+        sides = None
+        if not args.raw_handedness:
+            track, sides = consistent_sides(track)
         events = grasp_events(track)
         entry = {"name": video.name, "path": portable(video, args.out), "track": track_path(video, cache, view).name,
                  "camera": asdict(camera)}
+        if sides:
+            entry["sides"] = sides
         side = video.with_suffix(".source.json")  # written by `ego2lerobot prepare`
         if side.exists():
             src = json.loads(side.read_text())
@@ -187,8 +192,10 @@ def run(args) -> None:
     write_grasp_events(args.out, grasp)
     from .qc import write_report, write_run_log
     settings = {"segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds, "gap_seconds": 1.0,
-                "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width, "blur_faces": args.blur_faces,
-                "rectify": args.rectify, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing}
+                "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width,
+                "blur_faces": args.blur_faces,
+                "rectify": args.rectify, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
+                "consistent_sides": not args.raw_handedness}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
         write_step_vocab(args.out, vocab)
@@ -286,6 +293,9 @@ def main(argv=None) -> None:
     r.add_argument("--preview", type=Path, help="folder for preview videos with the hand skeleton drawn")
     r.add_argument("--blur-faces", action="store_true",
                    help="blur faces (YuNet, MIT) in the delivered and preview frames; labels come from the original video")
+    r.add_argument("--raw-handedness", action="store_true",
+                   help="keep MediaPipe's left/right label of every frame; by default each tracked hand gets one label "
+                        "from its own frames and, when both hands are in view, from which side its forearm is on")
     r.add_argument("--cache", type=Path, help="where hand detections are kept (default: OUT_cache)")
 
     d = sub.add_parser("detect", help="hand detections for one video")

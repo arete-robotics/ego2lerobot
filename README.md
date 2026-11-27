@@ -85,7 +85,7 @@ timeline of each hand over the whole video; `meta/run.json` the settings, every 
 decision, and every step found, kept or not.
 
 ## How it works
-1. **Hands**: [MediaPipe Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) in video mode, two hands, on every frame.
+1. **Hands**: [MediaPipe Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) in video mode, two hands, on every frame. MediaPipe labels left and right in each frame on its own, so a hand's label can flip for a few frames, and one hand is sometimes found twice. The tool links the detections frame to frame by position and gives each tracked hand one label: the one its own frames give most weight, and, while both hands are in view and apart, the side its forearm is on. Two hands in view together never get the same label. When MediaPipe gives two hands the same label in one frame, both are kept and the one further left is the left hand (before, one was dropped; on a 100 s Egocentric-10K clip, keeping both gave 6% more hand detections). The cache keeps MediaPipe's labels; `--raw-handedness` uses them as they are.
 2. **3D**: MediaPipe's metric hand shape is placed in the camera frame. A least-squares fit finds the translation that projects it onto the detected keypoints, after removing lens distortion (pinhole or OpenCV fisheye).
 3. **Actions**: a palm frame from the wrist and the index and little-finger knuckles, plus the thumb–index distance as grip. Each frame's action is the next frame's wrist pose and grip.
 4. **Grasp events**: per hand, the grip aperture (thumb–index tip distance over palm length) with hysteresis and a 0.3 s minimum gives a timeline of grasps (closing) and releases (opening).
@@ -192,7 +192,7 @@ It does not yet check how often hands are in view. Run `ego2lerobot run` and `eg
 
 ## Limitations
 - **Depth comes from the average human hand size, not a depth sensor.** Expect errors of a few centimetres in distance.
-- Fast, blurred or gloved hands are often missed. Left and right are sometimes swapped when only one hand is visible.
+- Fast, blurred or gloved hands are often missed. Left and right can still be swapped for a whole stretch when only one hand is in view, and the hands of other people in view are labelled too. On six clips of a public head-mounted dataset (left view only, checked against the hand tracking published with it), swapped detections fell from 0% to 4.2% per clip to 0% to 0.26% with one label per tracked hand. On 659 short factory clips from Egocentric-10K, 4.8% of the frames with both hands had the left wrist right of the right wrist before and 1.0% after. In twelve of those we looked at, half were still swapped and most of the others were other people's hands.
 - Captions are machine-written and can be generic or wrong; check them before relying on them. The verification pass catches only some wrong captions, and `verified: true` is not proof.
 - Step types are only as good as the list and the model's eye. On two 90 to 100 s factory clips (34 steps, judged by
   eye, 8B model on a Mac), a list written by someone who had watched the clips raised the share of right step labels

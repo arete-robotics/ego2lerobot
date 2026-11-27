@@ -95,10 +95,11 @@ def detect(video: str | Path, min_confidence: float = 0.4, progress: bool = True
             f_kp = np.zeros((2, 21, 2), np.float32)
             f_world = np.zeros((2, 21, 3), np.float32)
             f_score = np.zeros(2, np.float32)
-            for lms, wlms, hand in zip(result.hand_landmarks, result.hand_world_landmarks, result.handedness):
-                # Checked on Egocentric-10K: hands labelled "Left" sit in the left half of the frame 85% of the time,
-                # so the labels already match a non-mirrored first-person view.
-                side = 0 if hand[0].category_name == "Left" else 1
+            # Checked on Egocentric-10K: hands labelled "Left" sit in the left half of the frame 85% of the time,
+            # so the labels already match a non-mirrored first-person view.
+            sides = sides_for([h[0].category_name == "Left" for h in result.handedness],
+                              [float(np.mean([p.x for p in lms])) for lms in result.hand_landmarks])
+            for side, lms, wlms, hand in zip(sides, result.hand_landmarks, result.hand_world_landmarks, result.handedness):
                 if hand[0].score <= f_score[side]:
                     continue
                 if view is None:
@@ -116,6 +117,122 @@ def detect(video: str | Path, min_confidence: float = 0.4, progress: bool = True
     if not kp:
         raise ValueError(f"{video}: no video frames could be decoded")
     return HandTrack(np.array(kp), np.array(world), np.array(score), fps, width, height)
+
+
+def sides_for(is_left: list[bool], x: list[float]) -> list[int]:
+    """Slot (0 left, 1 right) for each hand MediaPipe found in one frame. When two hands get the same label, the one
+    further left in the image is the left hand, rather than one of them being dropped."""
+    if len(is_left) == 2 and is_left[0] == is_left[1]:
+        return [0, 1] if x[0] <= x[1] else [1, 0]
+    return [0 if left else 1 for left in is_left]
+
+
+# ---------- left and right made consistent along each tracked hand ----------
+
+SIDE_MOVE = 0.6       # a detection continues a tracked hand when its keypoints moved less than this share of its size
+SIDE_GAP = 3          # frames a tracked hand may be missing and still be continued
+SIDE_MIN = 5          # tracked hands shorter than this keep MediaPipe's labels
+SIDE_SAME = 0.25      # two detections nearer than this share of the hand's size are one hand found twice
+SIDE_APART = 0.05     # two hands vote by position when their forearms are this share of the image width apart
+SIDE_POSITION = 5.0   # weight of one such frame, against MediaPipe's handedness score (at most 1) per frame
+
+
+def _size(kp: np.ndarray) -> float:
+    return max(20.0, float(np.ptp(kp, 0).max()))
+
+
+def forearm_x(kp: np.ndarray) -> float:
+    """x of the point one palm length beyond the wrist, away from the middle knuckle: on the forearm. Two hands can
+    cross; the forearms of a person at work rarely do."""
+    return float(2 * kp[0, 0] - kp[9, 0])
+
+
+def follow_hands(track: HandTrack, max_move: float = SIDE_MOVE, max_gap: int = SIDE_GAP) -> list[list[tuple[int, int]]]:
+    """The detections of each physical hand, [(frame, slot), ...], linked frame to frame by position alone.
+
+    A detection continues a tracked hand seen in the last `max_gap` frames when its 21 keypoints moved less than
+    `max_move` times the hand's size on average. Nearest pairs are linked first. A link is skipped when the other
+    detection of that frame is almost as near (hands that touch), so that two hands are never joined into one."""
+    live: list[list] = []  # [last frame, last keypoints, items]
+    done: list[list] = []
+    for t in range(len(track.score)):
+        found = [s for s in range(2) if track.score[t, s] > 0]
+        done += [h for h in live if t - h[0] > max_gap]
+        live = [h for h in live if t - h[0] <= max_gap]
+        cost = {}
+        for a, h in enumerate(live):
+            for s in found:
+                d = float(np.linalg.norm(track.kp[t, s] - h[1], axis=1).mean())
+                if d < max_move * _size(h[1]):
+                    cost[(a, s)] = d
+        used_a, used_s = set(), set()
+        for (a, s), d in sorted(cost.items(), key=lambda x: x[1]):
+            if a in used_a or s in used_s:
+                continue
+            if any(c < 1.5 * d for (a2, s2), c in cost.items() if a2 == a and s2 != s):
+                continue
+            used_a.add(a)
+            used_s.add(s)
+            live[a][0], live[a][1] = t, track.kp[t, s].copy()
+            live[a][2].append((t, s))
+        live += [[t, track.kp[t, s].copy(), [(t, s)]] for s in found if s not in used_s]
+    return [h[2] for h in done + live]
+
+
+def consistent_sides(track: HandTrack, min_len: int = SIDE_MIN, position: float = SIDE_POSITION) -> tuple[HandTrack, dict]:
+    """`track` with one label per tracked hand, and counts for meta/run.json.
+
+    MediaPipe labels each frame on its own, so a hand's label can flip for a few frames, and the same hand is
+    sometimes found twice under both labels. Here:
+      1. Of two detections that lie on top of each other (SIDE_SAME), the one with the lower score is dropped.
+      2. Detections are linked into tracked hands by position alone (follow_hands).
+      3. Each tracked hand of at least `min_len` frames gets one label by a vote over its frames: MediaPipe's
+         handedness score for the label it gave, and, in frames with both hands well apart (SIDE_APART), `position`
+         for the side its forearm is on (forearm_x).
+      4. Tracked hands are placed longest and most certain first. One that is in view together with an already placed
+         hand of the same label takes the other label, since two hands seen together are never both left. Shorter
+         tracked hands keep their labels where the slot is free."""
+    n = len(track.score)
+    score = track.score.copy()
+    both = np.flatnonzero((score > 0).all(1))
+    same = [t for t in both if np.linalg.norm(track.kp[t, 0] - track.kp[t, 1], axis=1).mean()
+            < SIDE_SAME * min(_size(track.kp[t, 0]), _size(track.kp[t, 1]))]
+    for t in same:
+        score[t, int(score[t, 0] >= score[t, 1])] = 0
+    clean = HandTrack(track.kp, track.world, score, track.fps, track.width, track.height)
+    plan = []
+    for items in follow_hands(clean):
+        vote = 0.0
+        for t, s in items:
+            vote += score[t, s] if s == 1 else -score[t, s]
+            if position and score[t, 1 - s] > 0:
+                apart = forearm_x(track.kp[t, s]) - forearm_x(track.kp[t, 1 - s])
+                if abs(apart) > SIDE_APART * track.width:
+                    vote += position if apart > 0 else -position
+        plan.append((len(items) >= min_len, abs(vote), items, int(vote > 0)))
+    plan.sort(key=lambda p: (not p[0], -p[1]))
+    owner = np.zeros((n, 2), bool)
+    moved = np.zeros((n, 2), np.int8) - 1  # new slot of the detection in (frame, old slot); -1: none
+    for long_enough, _, items, side in plan:
+        if long_enough:
+            clash = [sum(owner[t, k] for t, _ in items) for k in (0, 1)]
+            if clash[side] > clash[1 - side]:
+                side = 1 - side
+        for t, s in items:
+            want = side if long_enough else s
+            slot = want if not owner[t, want] else 1 - want
+            owner[t, slot] = True
+            moved[t, s] = slot
+    kp, world, new_score = np.zeros_like(track.kp), np.zeros_like(track.world), np.zeros_like(track.score)
+    kept = list(zip(*np.nonzero(moved >= 0)))
+    for t, s in kept:
+        k = moved[t, s]
+        kp[t, k], world[t, k], new_score[t, k] = track.kp[t, s], track.world[t, s], track.score[t, s]
+    found = int((track.score > 0).sum())
+    changed = int(sum(moved[t, s] != s for t, s in kept))
+    stats = {"hand_frames": found, "relabelled": changed, "relabelled_share": round(changed / max(1, found), 4),
+             "duplicates_dropped": len(same), "tracked_hands": sum(p[0] for p in plan)}
+    return HandTrack(kp, world, new_score, track.fps, track.width, track.height), stats
 
 
 def place_hand(world: np.ndarray, rays: np.ndarray) -> np.ndarray | None:
