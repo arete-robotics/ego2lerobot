@@ -359,6 +359,7 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
         reasons[d["kind"]] = reasons.get(d["kind"], 0) + 1
     overall["dropped_segments"] = {"count": len(dropped), "by_reason": reasons}
     overall["flagged_episodes"] = sum(bool(e["flags"]) for e in report_eps)
+    overall["faces"] = face_summary(settings, episodes)
     from . import __version__
     report = {
         "dataset": dataset.name, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -384,6 +385,15 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
                                "tracked": round(sum(a * b for a, b in known) / max(1, sum(b for _, b in known)), 3)}
         report["thresholds"]["head_pose_tracked"] = HEAD_TRACKED
     return report
+
+
+def face_summary(settings: dict, episodes: list[dict]) -> dict:
+    """Face blurring (`--blur-faces`): on or off, and over the delivered frames how many were blurred."""
+    if not settings.get("blur_faces"):
+        return {"enabled": False}
+    found = [e["privacy"] for e in episodes if e.get("privacy")]
+    return {"enabled": True, "frames": sum(e.get("frames", 0) for e in episodes),
+            **{k: sum(p.get(k, 0) for p in found) for k in ("frames_with_face", "frames_blurred", "boxes_on_hands_dropped")}}
 
 
 # ---------- rendering ----------
@@ -416,6 +426,13 @@ def _num(x, unit="") -> str:
 
 def _clock(s) -> str:
     return "–" if s is None else f"{int(s // 60)}:{s % 60:04.1f}"
+
+
+def _faces(f: dict | None) -> str:
+    if not f or not f.get("enabled"):
+        return "off"
+    return (f"on: {f['frames_blurred']} of {f['frames']} delivered frames blurred, faces found in "
+            f"{f['frames_with_face']}; {f['boxes_on_hands_dropped']} detections on the wearer's hands ignored")
 
 
 def _check(e: dict) -> str:
@@ -476,6 +493,7 @@ def to_markdown(r: dict, max_rows: int = 15) -> str:
              f"| Captions | {captions} |",
              f"| Caption check | {check} |",
              f"| Step lengths | {hist or '–'} |",
+             f"| Face blurring | {_faces(o.get('faces'))} |",
              f"| Dropped segments | {drop_text} |",
              f"| Episodes with warnings | {o['flagged_episodes']} of {o['episodes']} |", ""]
     if stereo:

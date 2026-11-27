@@ -39,6 +39,13 @@ cut by the image border, wrist jitter and implausible distances, step lengths, d
 caption coverage, the share of captions that passed verification, and unusable time ranges. These are automatic
 checks without ground truth.
 
+**Faces.** `--blur-faces` blurs faces in the delivered frames and the previews. It is off by default. Faces are found
+with [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT, downloaded once, needs
+OpenCV). A box is enlarged and held for four frames on each side, so a face missed for a moment stays blurred. Boxes
+on the wearer's own hands are ignored, since close views of fists look like faces to the detector. Hands are detected
+on the original video, so the labels do not change. The counts per episode go to `privacy` in
+`meta/episodes_info.json` and the totals to the QC report. Check the delivered video yourself before you share it.
+
 **Step types.** A workstation repeats a few kinds of step. With `--step-vocab` the model picks one of them for each
 step instead of writing a free caption:
 ```bash
