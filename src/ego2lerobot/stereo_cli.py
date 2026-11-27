@@ -57,6 +57,8 @@ def add_parser(sub) -> None:
     s.add_argument("--min-seconds", type=float, help="shortest step (default 2 s with --segment action, 3 s with fixed)")
     s.add_argument("--max-seconds", type=float, default=15.0, help="longest step; longer ones are split")
     s.add_argument("--merge-agreeing", action="store_true", help="merge touching steps whose captions agree (see run)")
+    s.add_argument("--step-vocab", metavar="FILE|auto",
+                   help="label each step with one type from a closed list (see run --step-vocab); needs --caption")
     s.add_argument("--drop-unverified", action="store_true",
                    help="leave out steps whose caption fails verification (default: keep them, marked verified: false)")
     s.add_argument("--min-coverage", type=float, default=0.7, help="share of frames that must have a labelled hand")
@@ -128,6 +130,7 @@ def action_steps(left_video, labels, track, events: dict, captioner, args, min_s
     Boundaries come from segments.find_steps (checked by the captioner on the left view); hand presence is from the
     2D detections, so a stretch where triangulation failed is a gap, not a hand leaving the view. Hand coverage is the
     share of frames with a hand labelled in 3D; steps below --min-coverage are dropped."""
+    from .cli import needs_first_captions
     from .segments import find_steps, merge_agreeing
     judge = None
     if captioner:
@@ -141,7 +144,7 @@ def action_steps(left_video, labels, track, events: dict, captioner, args, min_s
     low = [s for s in steps if s.hand_coverage < args.min_coverage]
     steps = [s for s in steps if s.hand_coverage >= args.min_coverage]
     firsts = [None] * len(steps)
-    if captioner:
+    if captioner and needs_first_captions(args):
         from .caption import captions_agree
         firsts = [captioner.caption(left_video, track, s.start, s.end) for s in steps]
         if args.merge_agreeing:
@@ -156,7 +159,8 @@ def action_steps(left_video, labels, track, events: dict, captioner, args, min_s
 
 
 def run(args) -> None:
-    from .cli import events_between, portable
+    from .cli import (CAPTION_KEYS, auto_vocab, drop_reason, events_between, label_step, portable, vocab_from_file,
+                      write_step_vocab)
     from .qc import write_report, write_run_log
     from .segments import find_segments, spread
     from .signals import grasp_events
@@ -183,8 +187,10 @@ def run(args) -> None:
         from .caption import Captioner, StepCaptioner
         captioner = (StepCaptioner if action else Captioner)(args.caption_model, backend=args.caption_backend,
                                                              url=args.caption_url)
+    typer, vocab = vocab_from_file(args, captioner, action)
     checks = Checks(max_epipolar=args.max_epipolar, max_reprojection=args.max_reprojection, max_depth=args.max_depth)
-    episodes, videos, dropped, grasp = [], [], [], {}
+
+    prepared = []  # per clip, the steps and everything needed to label and export them
     for k, (left, right) in enumerate(clips):
         video = StereoVideo(left, right)
         rig = StereoRig.from_json(args.calib[k if len(args.calib) > 1 else 0], video.width, video.height)
@@ -195,7 +201,6 @@ def run(args) -> None:
         track = labels.step_track(rig)
         events = grasp_events(track)
         name = video.left.name
-        grasp[name] = {"fps": video.fps, **events}
         entry = {"name": name, "path": portable(video.left, args.out),
                  "right": portable(video.right, args.out) if video.right else None, "side_by_side": video.right is None,
                  "track": f"{video.name}.stereo.npz", "checks": checks_dict(checks, rig)}
@@ -205,6 +210,14 @@ def run(args) -> None:
         else:
             items = [(seg, None) for seg in find_segments(labels.as_track(), min_seconds, args.max_seconds,
                                                           min_coverage=args.min_coverage)]
+        prepared.append((k, video, rig, labels, track, events, entry, left_video, items))
+    if args.step_vocab == "auto":  # all first captions are needed before the list can be built
+        typer, vocab = auto_vocab(captioner, [f for *_, items in prepared for _, f in items], args.out)
+
+    episodes, videos, dropped, grasp = [], [], [], {}
+    for k, video, rig, labels, track, events, entry, left_video, items in prepared:
+        name = entry["name"]
+        grasp[name] = {"fps": video.fps, **events}
         videos.append(entry)
         if args.per_video:
             items = spread(items, args.per_video)
@@ -212,42 +225,37 @@ def run(args) -> None:
         head = head_pose_for(video, rig, labels, imu, args.calib[k if len(args.calib) > 1 else 0], cache) if args.head_pose else None
         if head is not None:
             entry["head"] = f"{video.name}.head.npz"
-        for seg, first in items:  # captions and drops as in cli.run
+        for seg, first in items:  # captions and drops as in cli.run, on the left view
             info = {"seconds": round(seg.seconds(video.fps), 2), "hand_coverage": seg.hand_coverage}
             if action:
                 info["cuts"] = seg.cuts
             task = args.default_task
             if captioner:
-                if not action:
-                    caption = captioner(left_video, seg.start, seg.end, video.fps)
-                elif first["task"] == "idle":
-                    caption = first
-                else:
-                    caption = captioner.verify(left_video, track, seg.start, seg.end, first)
-                reason = None
-                if caption.get("task", "").strip().lower() == "idle":
-                    reason = "caption said idle"
-                elif args.drop_unverified and caption.get("verified") is False:
-                    reason = "caption not verified"
+                caption = label_step(captioner, typer, action, left_video, track, seg, first)
+                reason = drop_reason(caption, args.drop_unverified)
                 if reason:
                     dropped.append({"video": name, "start": seg.start, "end": seg.end, "reason": reason,
                                     "task": caption.get("task")})
                     continue
                 task = caption.get("task") or task
-                info.update({k_: caption[k_] for k_ in ("steps", "object", "objects", "verified", "confidence",
-                                                         "check", "caption_problems") if k_ in caption})
+                info.update({key: caption[key] for key in CAPTION_KEYS if key in caption})
             info["grasp_events"] = events_between(events, seg.start, seg.end, video.fps)
             episodes.append(StereoEpisode(video, rig, labels, seg, task.strip(), imu, info, head))
         print(f"{video.name}: {len(items)} {'steps' if action else 'episodes'}", flush=True)
     if not episodes:
         raise SystemExit("no episode has enough frames with triangulated hands; see the statistics above "
                          "(check the calibration, or lower --min-coverage / --min-seconds)")
+    rig = prepared[-1][2]
     write_stereo_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview, checks=checks)
     write_grasp_events(args.out, grasp)
     settings = {"stereo": True, "segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds,
                 "gap_seconds": 1.0, "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step,
                 "width": args.width, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
-                "checks": checks_dict(checks, rig), "head_pose": bool(args.head_pose), "shape_fill": not args.no_fill, "calibration": args.calib[0].name if len(args.calib) == 1 else [c.name for c in args.calib]}
+                "checks": checks_dict(checks, rig), "head_pose": bool(args.head_pose), "shape_fill": not args.no_fill,
+                "calibration": args.calib[0].name if len(args.calib) == 1 else [c.name for c in args.calib]}
+    if vocab:
+        settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
+        write_step_vocab(args.out, vocab)
     write_run_log(args.out, settings, videos, dropped, bool(args.caption), args.default_task)
     report = write_report(args.out, cache)
     print(f"QC report: {args.out / 'qc_report.md'} ({report['overall']['flagged_episodes']} episodes with warnings)")

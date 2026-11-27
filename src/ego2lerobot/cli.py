@@ -88,8 +88,7 @@ def action_steps(video: Path, track: HandTrack, events: dict, captioner, args, m
     low = [s for s in steps if s.hand_coverage < args.min_coverage]
     steps = [s for s in steps if s.hand_coverage >= args.min_coverage]
     firsts = [None] * len(steps)
-    vocab_file = getattr(args, "step_vocab", None) not in (None, "auto")
-    if captioner and not (vocab_file and not args.merge_agreeing):
+    if captioner and needs_first_captions(args):
         from .caption import captions_agree
         firsts = [captioner.caption(video, track, s.start, s.end) for s in steps]
         if args.merge_agreeing:
@@ -112,15 +111,7 @@ def run(args) -> None:
         from .caption import Captioner, StepCaptioner
         captioner = (StepCaptioner if action else Captioner)(args.caption_model, backend=args.caption_backend,
                                                              url=args.caption_url)
-    typer, vocab = None, None
-    if args.step_vocab and not (args.caption and action):
-        raise SystemExit("--step-vocab needs --caption and --segment action")
-    if args.step_vocab and args.step_vocab != "auto":
-        from .vocab import StepTyper, load_vocab
-        vocab = {"source": "file", "file": portable(Path(args.step_vocab), args.out), "types": load_vocab(args.step_vocab)}
-        if not vocab["types"]:
-            raise SystemExit(f"{args.step_vocab}: no step types (one per line)")
-        typer = StepTyper(captioner, vocab["types"])
+    typer, vocab = vocab_from_file(args, captioner, action)
 
     def prepare_video(video):
         camera = camera_for(video, args)
@@ -164,26 +155,14 @@ def run(args) -> None:
                 info["cuts"] = seg.cuts
             task = args.default_task
             if captioner:
-                if not action:
-                    caption = captioner(video, seg.start, seg.end, track.fps)
-                elif typer:
-                    caption = typer(video, track, seg.start, seg.end, first)
-                elif first["task"] == "idle":
-                    caption = first
-                else:
-                    caption = captioner.verify(video, track, seg.start, seg.end, first)
-                reason = None
-                if caption.get("task", "").strip().lower() == "idle":
-                    reason = "caption said idle"
-                elif args.drop_unverified and caption.get("verified") is False:
-                    reason = "caption not verified"
+                caption = label_step(captioner, typer, action, video, track, seg, first)
+                reason = drop_reason(caption, args.drop_unverified)
                 if reason:
                     dropped.append({"video": video.name, "start": seg.start, "end": seg.end, "reason": reason,
                                     "task": caption.get("task")})
                     continue
                 task = caption.get("task") or task
-                info.update({k: caption[k] for k in ("steps", "object", "objects", "step_type", "verified",
-                                                      "confidence", "check", "caption_problems") if k in caption})
+                info.update({k: caption[k] for k in CAPTION_KEYS if k in caption})
             info["grasp_events"] = events_between(events, seg.start, seg.end, track.fps)
             episodes.append(Episode(video, camera, track, seg, task.strip(), info))
         print(f"{video.name}: {len(items)} {'steps' if action else 'episodes'}", flush=True)
@@ -202,6 +181,51 @@ def run(args) -> None:
     write_run_log(args.out, settings, videos, dropped, bool(args.caption), args.default_task)
     report = write_report(args.out, cache)
     print(f"QC report: {args.out / 'qc_report.md'} ({report['overall']['flagged_episodes']} episodes with warnings)")
+
+
+CAPTION_KEYS = ("steps", "object", "objects", "step_type", "verified", "confidence", "check", "caption_problems")
+
+
+def label_step(captioner, typer, action: bool, video, track, seg, first: dict | None) -> dict:
+    """The caption of one step, as `run` and `stereo` make it: with --segment fixed the one-question caption; with
+    --step-vocab a type from the list (vocab.StepTyper); otherwise the first caption checked by a second one."""
+    if not action:
+        return captioner(video, seg.start, seg.end, track.fps)
+    if typer:
+        return typer(video, track, seg.start, seg.end, first)
+    if first["task"] == "idle":
+        return first
+    return captioner.verify(video, track, seg.start, seg.end, first)
+
+
+def drop_reason(caption: dict, drop_unverified: bool) -> str | None:
+    if caption.get("task", "").strip().lower() == "idle":
+        return "caption said idle"
+    if drop_unverified and caption.get("verified") is False:
+        return "caption not verified"
+    return None
+
+
+def vocab_from_file(args, captioner, action: bool):
+    """(StepTyper, metadata) for --step-vocab FILE; (None, None) without it or with auto (built after the steps)."""
+    if args.step_vocab and not (args.caption and action):
+        raise SystemExit("--step-vocab needs --caption and --segment action")
+    if not args.step_vocab or args.step_vocab == "auto":
+        return None, None
+    from .vocab import StepTyper, load_vocab
+    vocab = {"source": "file", "file": portable(Path(args.step_vocab), args.out), "types": load_vocab(args.step_vocab)}
+    if not vocab["types"]:
+        raise SystemExit(f"{args.step_vocab}: no step types (one per line)")
+    try:
+        return StepTyper(captioner, vocab["types"]), vocab
+    except ValueError as error:
+        raise SystemExit(f"{args.step_vocab}: {error}")
+
+
+def needs_first_captions(args) -> bool:
+    """Steps need a free first caption unless every step is typed from a --step-vocab FILE (and none are merged)."""
+    vocab_file = getattr(args, "step_vocab", None) not in (None, "auto")
+    return not (vocab_file and not args.merge_agreeing)
 
 
 def vocab_path(out: Path) -> Path:
@@ -231,8 +255,9 @@ def write_step_vocab(dataset: Path, vocab: dict) -> None:
     for ep in json.loads((dataset / "meta" / "episodes_info.json").read_text()):
         counts[ep.get("step_type") or 0] += 1
     about = ("Closed list of step types. In meta/episodes_info.json, step_type is the 1-based number of an "
-             "episode's type in `types` (its task is that type's text), or 0 when the two picks did not agree on a "
-             "type and the episode has a free caption instead (verified: false).")
+             "episode's type in `types` (its task is that type's text), or 0 when neither of the model's two picks "
+             "chose a listed type (its task is \"other\"). verified is true when both picks chose the same type. "
+             "No task is free text.")
     (dataset / "meta" / "step_vocab.json").write_text(json.dumps(
         {"about": about, **vocab, "episodes_per_type": {"0": counts[0], **{str(k): c for k, c in enumerate(counts[1:], 1)}}},
         indent=1, ensure_ascii=False))

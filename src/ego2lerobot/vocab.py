@@ -4,11 +4,16 @@ A workstation repeats a small set of steps. With `--step-vocab FILE` the operato
 type per line ("fold the bottom flaps inward"); with `--step-vocab auto` it is built from the video (build_vocab).
 
 For each step the model sees the same images as for a free caption (three full frames and three close-ups around the
-hands) and the numbered list, and answers with one number, or 0 for "none of these". A second pick, from the other
-moments of the step that the caption check uses and with the list in a rotated order, must give the same type. Then
-the step's task is that type's text and `step_type` its number in the list (1-based). If either pick is 0, cannot be
-read, or the two differ, the step gets the usual free caption (with its own two-caption check) and is marked
-verified: false, step_type: 0.
+hands) and the numbered list, and answers with one number, or 0 for "none of these". A reply that is not a number of
+the list (a new type in its own words, a number past the end, no answer) is asked once more with a note that only the
+numbers count. A second pick comes from the other moments of the step that the caption check uses, with the list in a
+rotated order. The step's task is always one of the listed types, or "other":
+  both picks choose the same type   that type, step_type its number in the list (1-based), verified: true
+  only one pick chooses a type,     that type (the first pick's when they differ), verified: false
+  or the two choose different ones
+  neither pick chooses a type       task "other", step_type 0, verified: false
+No free text becomes a step type. The "hands" answer of each pick (what the hands do, in the model's words) is kept in
+`check` for a reviewer.
 
 build_vocab (auto) asks the model, text only, to group the free first captions of all steps into 4 to 12 step types
 and to say which captions each type covers. A type is dropped when fewer than two captions support it, or when it
@@ -24,11 +29,16 @@ from pathlib import Path
 
 from .caption import CAPTION_AT, VERIFY_AT, base_verb, imperative, parse, same_action
 
+OTHER = "other"  # the task of a step that is none of the listed types (step_type 0)
+
 TYPE_PROMPT = """Images 1 to {n} are full views from a camera on a worker's head during one short step of hand work, in time order. Images {n1} to {m} are close-ups around the hands at the same moments.
 At this workstation the worker repeats the step types listed below. Which one is the main thing the hands do in this step? Only objects the hands hold or touch count. If several things happen, choose the one that takes most of the time.
 {options}
 0. none of these
 Reply with JSON only: {{"hands": "<what the hands do, at most 10 words>", "type": <number>}}"""
+
+RETRY_NOTE = """
+Answer with the number of one type in the list above, from 1 to {k}, or 0 if none of them fits. Do not write a new type."""
 
 VOCAB_PROMPT = """A worker at one workstation repeats a small set of steps. A video of the work was cut into {n} short steps, and a vision model described each step on its own. The descriptions can be vague or wrong, and can name objects that are not there.
 {captions}
@@ -108,45 +118,69 @@ def parse_pick(text: str, types: list[str], order: list[int]) -> int | None:
 class StepTyper:
     """typer(video, track, start, end, first=None) → caption dict with step_type; see the module docstring.
 
-    `captioner` is a caption.StepCaptioner (its frames, close-ups and backend are reused); `first` is the step's free
-    first caption when it has already been made (auto mode), so the fallback does not ask for it again."""
+    `captioner` is a caption.StepCaptioner (its frames, close-ups and backend are reused). `first`, a free first
+    caption some callers already have, is not used: the type always comes from the list."""
 
     def __init__(self, captioner, types: list[str]):
         if not types:
             raise ValueError("the step vocabulary is empty")
+        if any(t.lower() == OTHER for t in types):
+            raise ValueError(f"'{OTHER}' is kept for steps of none of the listed types; take it out of the list")
         self.captioner, self.types = captioner, list(types)
         self.orders = orders(len(self.types))
 
     def pick(self, video, track, start: int, end: int, at_share, order: list[int]) -> tuple[int | None, dict]:
+        """(the 1-based type, 0 for none of these, None when the reply is not a number of the list) and the reply.
+        A reply that is not a number of the list is asked once more, with RETRY_NOTE."""
         at = [start + int((end - start) * f) for f in at_share]
         images = self.captioner.views(self.captioner.frames(video, track, at), track, at)
         n = len(images) // 2
-        text = self.captioner.reply(images, TYPE_PROMPT.format(n=n, n1=n + 1, m=2 * n,
-                                                               options=options(self.types, order)))
+        prompt = TYPE_PROMPT.format(n=n, n1=n + 1, m=2 * n, options=options(self.types, order))
+        text = self.captioner.reply(images, prompt)
+        got, again = parse_pick(text, self.types, order), False
+        if got is None:
+            again = True
+            text = self.captioner.reply(images, prompt + RETRY_NOTE.format(k=len(self.types)))
+            got = parse_pick(text, self.types, order)
         reply = parse(text)
         hands = str(reply.get("hands", "")).strip() if isinstance(reply, dict) else ""
-        return parse_pick(text, self.types, order), {"hands": hands, "reply": text.strip()[:200]}
+        return got, {"hands": hands, "reply": text.strip()[:200], "asked_again": again}
 
     def __call__(self, video, track, start: int, end: int, first: dict | None = None) -> dict:
         p1, r1 = self.pick(video, track, start, end, CAPTION_AT, self.orders[0])
-        picks, replies = [p1], [r1]
-        if p1:  # a second pick only when the first chose a type
-            p2, r2 = self.pick(video, track, start, end, VERIFY_AT, self.orders[1])
-            picks.append(p2)
-            replies.append(r2)
-        check = {"picks": picks, "second_order": [i + 1 for i in self.orders[1]], "hands": [r["hands"] for r in replies]}
-        if p1 and len(picks) == 2 and picks[1] == p1:
+        p2, r2 = self.pick(video, track, start, end, VERIFY_AT, self.orders[1])
+        check = {"picks": [p1, p2], "second_order": [i + 1 for i in self.orders[1]],
+                 "hands": [r1["hands"], r2["hands"]], "asked_again": [r1["asked_again"], r2["asked_again"]],
+                 "same_type": bool(p1) and p1 == p2}
+        if p1 and p1 == p2:
             text = self.types[p1 - 1]
             return {"task": text, "step_type": p1, "verified": True, "confidence": 1.0,
-                    "check": {"second_instruction": text, **check, "same_type": True}, "caption_problems": []}
-        captioner = self.captioner
-        first = first if first is not None else captioner.caption(video, track, start, end)
-        out = first if first["task"] == "idle" else captioner.verify(video, track, start, end, first)
-        why = ("first pick: none of these" if p1 == 0 else "first pick could not be read" if p1 is None
-               else "second pick could not be read" if picks[1] is None
-               else "second pick: none of these" if picks[1] == 0 else "the two picks differ")
-        return {**out, "step_type": 0, "verified": False,
-                "check": {**out.get("check", {}), **check, "same_type": False, "fallback": why}}
+                    "check": {"second_instruction": text, **check}, "caption_problems": []}
+        typed = p1 or p2
+        if typed:
+            if p1:
+                why = ("second pick: none of these" if p2 == 0 else "second pick not in the list" if p2 is None
+                       else "the two picks differ")
+            else:
+                why = ("first pick: none of these" if p1 == 0 else "first pick not in the list") + \
+                    "; type from the second pick"
+            return {"task": self.types[typed - 1], "step_type": typed, "verified": False, "confidence": 0.5,
+                    "check": {**check, "why": why}, "caption_problems": []}
+        return {"task": OTHER, "step_type": 0, "verified": False, "confidence": 0.0,
+                "check": {**check, "why": "neither pick chose a listed type"}, "caption_problems": []}
+
+
+def type_counts(episodes: list[dict], types: list[str]) -> dict:
+    """For the QC report: how the episodes in meta/episodes_info.json got their step type. `outside_list` counts
+    tasks that are neither a listed type nor "other" (0 unless a reviewer renamed steps with `relabel`)."""
+    typed = [e for e in episodes if "step_type" in e]
+    checks = [e.get("check") or {} for e in typed]
+    return {"episodes": len(typed),
+            "agreeing": sum(bool(e["step_type"]) and bool(c.get("same_type")) for e, c in zip(typed, checks)),
+            "one_pick": sum(bool(e["step_type"]) and not c.get("same_type") for e, c in zip(typed, checks)),
+            "other": sum(not e["step_type"] for e in typed),
+            "asked_again": sum(sum(bool(a) for a in c.get("asked_again", [])) for c in checks),
+            "outside_list": sum(e.get("task") not in types and e.get("task") != OTHER for e in typed)}
 
 
 # ---------- --step-vocab auto ----------

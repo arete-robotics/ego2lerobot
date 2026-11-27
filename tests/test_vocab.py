@@ -1,4 +1,5 @@
-"""Step types (--step-vocab): list files, picks, rotated orders, agreement, fallback, the auto list, and `run`."""
+"""Step types (--step-vocab): list files, picks, rotated orders, agreement, asking again, "other", the auto list, and
+`run`."""
 import json
 import re
 from pathlib import Path
@@ -8,8 +9,8 @@ import numpy as np
 import pytest
 
 from ego2lerobot.caption import StepCaptioner
-from ego2lerobot.vocab import (TYPE_PROMPT, VOCAB_PROMPT, StepTyper, build_vocab, filter_types, load_vocab, options,
-                               orders, parse_pick, parse_types, save_vocab)
+from ego2lerobot.vocab import (OTHER, RETRY_NOTE, TYPE_PROMPT, VOCAB_PROMPT, StepTyper, build_vocab, filter_types,
+                               load_vocab, options, orders, parse_pick, parse_types, save_vocab, type_counts)
 
 from test_steps import FOLD, FOLD2, step_track, track_with
 
@@ -122,34 +123,73 @@ def test_two_agreeing_picks_give_the_type(video):
 def test_a_model_that_always_says_one_does_not_agree_with_itself(video):
     backend = Picker(["!1", "!1"])  # position bias: always the first number shown
     out = StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60)
-    assert out["check"]["picks"] == [1, 3] and out["check"]["fallback"] == "the two picks differ"
-    assert out["step_type"] == 0 and out["verified"] is False
-    assert out["task"] == "fold the towel" and out["check"]["second_instruction"] == "crease the towel in half"
-    assert [c[0] for c in backend.calls] == ["type", "type", "caption", "caption"]
+    assert out["check"]["picks"] == [1, 3] and out["check"]["why"] == "the two picks differ"
+    assert out["step_type"] == 1 and out["task"] == TYPES[0] and out["verified"] is False
+    assert out["confidence"] == 0.5 and out["check"]["same_type"] is False
+    assert [c[0] for c in backend.calls] == ["type", "type"]  # no free caption
 
 
-@pytest.mark.parametrize("answers, picks, why", [
-    (["!{\"type\": 0}"], [0], "first pick: none of these"),
-    (["!no idea"], [None], "first pick could not be read"),
-    (["fold the side flap", "!{\"type\": 0}"], [1, 0], "second pick: none of these"),
-    (["fold the side flap", "place the box on the shelf"], [1, 3], "the two picks differ"),
+@pytest.mark.parametrize("answers, picks, step_type, why", [
+    (["!{\"type\": 0}", "!{\"type\": 0}"], [0, 0], 0, "neither pick chose a listed type"),
+    (["fold the side flap", "!{\"type\": 0}"], [1, 0], 1, "second pick: none of these"),
+    (["fold the side flap", "place the box on the shelf"], [1, 3], 1, "the two picks differ"),
+    (["!{\"type\": 0}", "place the box on the shelf"], [0, 3], 3, "first pick: none of these; type from the second pick"),
+    (["!no idea", "!still no idea", "fold the side flap"], [None, 1], 1,
+     "first pick not in the list; type from the second pick"),
+    (["fold the side flap", "!9", "!{\"type\": \"crease the flap\"}"], [1, None], 1, "second pick not in the list"),
 ])
-def test_fallback_to_the_free_caption_is_never_verified(video, answers, picks, why):
+def test_unagreed_steps_get_a_listed_type_or_other_never_free_text(video, answers, picks, step_type, why):
     backend = Picker(answers, captions=[FOLD, FOLD2])  # the free captions would verify on their own
     out = StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60)
-    assert out["check"]["picks"] == picks and out["check"]["fallback"] == why
-    assert out["verified"] is False and out["step_type"] == 0 and out["task"] == "fold the towel"
-    assert out["check"]["same_action"] is True  # the free caption's own check is kept
+    assert out["check"]["picks"] == picks and out["check"]["why"] == why
+    assert out["verified"] is False and out["step_type"] == step_type
+    assert out["task"] == (TYPES[step_type - 1] if step_type else OTHER)
+    assert {c[0] for c in backend.calls} == {"type"} and not backend.answers  # every answer used, no free caption
 
 
-def test_fallback_reuses_a_first_caption_and_keeps_idle(video):
-    backend = Picker(["!{\"type\": 0}"], captions=[FOLD2])
+def test_a_reply_outside_the_list_is_asked_once_more(video):
+    free = '{"hands": "folding", "type": "fold the cardboard in half"}'  # a new type in the model's own words
+    backend = Picker(["!" + free, "press the box open into shape", "press the box open into shape"])
+    out = StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60)
+    assert out["task"] == "press the box open into shape" and out["step_type"] == 2 and out["verified"] is True
+    assert out["check"]["asked_again"] == [True, False]
+    first, again, second = (c[2] for c in backend.calls)
+    assert again == first + RETRY_NOTE.format(k=4) and "from 1 to 4" in again
+    assert second == TYPE_PROMPT.format(n=3, n1=4, m=6, options=options(TYPES, [2, 3, 0, 1]))
+
+
+def test_the_task_is_always_a_listed_type_or_other(video):
+    replies = ["fold the side flap", "place the box on the shelf", "!{\"type\": 0}", "!7", "!-1", "!", "!sorry",
+               "!{\"type\": \"tape the box\"}", "!{\"type\": true}", "!2. press the box open into shape", "!3"]
+    rng = np.random.default_rng(0)
+    seen = set()
+    for _ in range(60):
+        backend = Picker([replies[k] for k in rng.integers(0, len(replies), 4)])
+        out = StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60)
+        assert out["task"] in TYPES + [OTHER]
+        assert out["step_type"] == (TYPES.index(out["task"]) + 1 if out["task"] in TYPES else 0)
+        assert out["verified"] == (out["check"]["same_type"] and out["step_type"] > 0)
+        seen.add((out["step_type"] > 0, out["verified"]))
+    assert seen == {(True, True), (True, False), (False, False)}
+
+
+def test_a_first_caption_is_not_used_and_other_cannot_be_listed(video):
+    backend = Picker(["!{\"type\": 0}"] * 2)
     first = {"task": "fold the towel", "object": "towel", "objects": [], "caption_problems": []}
     out = StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60, first)
-    assert [c[0] for c in backend.calls] == ["type", "caption"]  # only the second free caption is asked
-    assert out["task"] == "fold the towel" and out["verified"] is False
-    backend = Picker(["!{\"type\": 0}"], captions=['{"object": "", "instruction": "idle"}'])
-    assert StepTyper(StepCaptioner(backend=backend), TYPES)(video, step_track(), 0, 60)["task"] == "idle"
+    assert out["task"] == OTHER and [c[0] for c in backend.calls] == ["type", "type"]
+    with pytest.raises(ValueError, match="other"):
+        StepTyper(StepCaptioner(backend=backend), TYPES + ["Other"])
+
+
+def test_type_counts():
+    eps = [{"task": TYPES[0], "step_type": 1, "verified": True, "check": {"same_type": True, "asked_again": [False, True]}},
+           {"task": TYPES[1], "step_type": 2, "verified": False, "check": {"same_type": False, "asked_again": [True, False]}},
+           {"task": OTHER, "step_type": 0, "verified": False, "check": {"same_type": False, "asked_again": [False, False]}},
+           {"task": "fold it twice", "step_type": 1, "verified": True, "label_source": "review", "check": {"same_type": True}},
+           {"task": "free caption"}]
+    assert type_counts(eps, TYPES) == {"episodes": 4, "agreeing": 2, "one_pick": 1, "other": 1, "asked_again": 2,
+                                       "outside_list": 1}
 
 
 def captions_of(*tasks):
@@ -254,6 +294,25 @@ def test_run_with_a_vocab_file_stores_type_and_list(tmp_path, clip, monkeypatch)
     assert vocab["types"][info[0]["step_type"] - 1] == info[0]["task"]
     assert run["settings"]["step_vocab"] == "types.txt" and str(tmp_path) not in json.dumps(run)
     assert "caption" not in [c[0] for c in backend.calls]  # agreeing picks: no free caption asked
+    report = json.loads((out / "qc_report.json").read_text())
+    assert report["overall"]["step_types"] == {"source": "file", "types": 4, "episodes": 1, "agreeing": 1,
+                                               "one_pick": 0, "other": 0, "asked_again": 0, "outside_list": 0}
+    assert "| Step types | 1 episodes typed from a list of 4 (file): 1 with two agreeing picks" in \
+        (out / "qc_report.md").read_text()
+
+
+def test_run_marks_a_step_of_no_listed_type_as_other(tmp_path, clip, monkeypatch):
+    path = tmp_path / "types.txt"
+    path.write_text("\n".join(TYPES) + "\n")
+    backend = Picker(["!{\"hands\": \"wipe the table\", \"type\": 0}"] * 2)
+    out, info, run, vocab = run_with(tmp_path, clip, monkeypatch, backend, "--step-vocab", str(path))
+    assert [(e["task"], e["step_type"], e["verified"]) for e in info] == [(OTHER, 0, False)]
+    assert info[0]["check"]["hands"] == ["wipe the table", "wipe the table"]
+    assert vocab["episodes_per_type"]["0"] == 1 and "other" in vocab["about"]
+    report = json.loads((out / "qc_report.json").read_text())
+    assert report["overall"]["step_types"]["other"] == 1 and "step type: other" in report["episodes"][0]["flags"]
+    tasks = json.loads((out / "meta" / "episodes_info.json").read_text())
+    assert {e["task"] for e in tasks} <= set(TYPES) | {OTHER}
 
 
 CUT = '{"before": "fold", "after": "fold", "new_step": true}'

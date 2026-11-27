@@ -362,6 +362,17 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
     overall["dropped_segments"] = {"count": len(dropped), "by_reason": reasons}
     overall["flagged_episodes"] = sum(bool(e["flags"]) for e in report_eps)
     overall["faces"] = face_summary(settings, episodes)
+    vocab_path = dataset / "meta" / "step_vocab.json"
+    if vocab_path.exists():
+        from .vocab import type_counts
+        vocab = json.loads(vocab_path.read_text())
+        overall["step_types"] = {"source": vocab.get("source"), "types": len(vocab.get("types", [])),
+                                 **type_counts(episodes, vocab.get("types", []))}
+        others = {e["episode_index"] for e in episodes if e.get("step_type") == 0}
+        for e in report_eps:
+            if e["episode_index"] in others:
+                e["flags"].append("step type: other")
+        overall["flagged_episodes"] = sum(bool(e["flags"]) for e in report_eps)
     overall["sides"] = side_summary(settings, entries)
     from . import __version__
     report = {
@@ -445,6 +456,17 @@ def _clock(s) -> str:
     return "–" if s is None else f"{int(s // 60)}:{s % 60:04.1f}"
 
 
+def _types(t: dict) -> str:
+    if not t["types"]:
+        return f"--step-vocab {t['source']}: no type passed the checks, free captions used"
+    out = (f"{t['episodes']} episodes typed from a list of {t['types']} ({t['source']}): {t['agreeing']} with two "
+           f"agreeing picks, {t['one_pick']} from one pick (NOT VERIFIED), {t['other']} other (none of the listed "
+           f"types); {t['asked_again']} picks asked again because the answer was not a number of the list")
+    if t.get("outside_list"):
+        out += f"; {t['outside_list']} renamed outside the list by a reviewer"
+    return out
+
+
 def _sides(s: dict) -> str:
     if not s.get("enabled"):
         return "as MediaPipe gave them per frame (--raw-handedness)"
@@ -516,6 +538,7 @@ def to_markdown(r: dict, max_rows: int = 15) -> str:
              f"| Wrist jumps > {JUMP_M * 100:g} cm | left {_pct(L.get('jumps'))}, right {_pct(R.get('jumps'))} |",
              f"| Captions | {captions} |",
              f"| Caption check | {check} |",
+             *([f"| Step types | {_types(o['step_types'])} |"] if o.get("step_types") else []),
              f"| Step lengths | {hist or '–'} |",
              *([f"| Left/right labels | {_sides(o['sides'])} |"] if o.get("sides") else []),
              f"| Face blurring | {_faces(o.get('faces'))} |",
@@ -578,6 +601,11 @@ def to_markdown(r: dict, max_rows: int = 15) -> str:
              "both answers can share the same mistake (the number in brackets is the share of checks passed). "
              "A step renamed with `ego2lerobot relabel` shows where its name came from instead of a number; "
              "the model did not check it.",
+              *(["- *Step types*: with `--step-vocab` the model picks a type from the list twice, from different "
+                 "moments and with the list in another order. A reply that is not a number of the list is asked once "
+                 "more. Two agreeing picks are verified; a type from one pick is NOT VERIFIED; a step where neither "
+                 "pick chose a listed type is *other*. No step gets a type outside the list."]
+                if o.get("step_types") else []),
               *(["- *Head pose*: the camera's pose is solved from scene points that are triangulated in a keyframe and "
                  "followed in the next frames. Errors add up at each new keyframe, so the pose drifts over a long clip; "
                  "after a break the motion in between is unknown. *Tilt against the accelerometer* is the angle between "

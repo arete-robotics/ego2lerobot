@@ -350,3 +350,95 @@ def test_plausibility_warnings():
     assert "under 2 cm" in warns[0] and "different shape" in warns[1] and "60% of the hand frames" in warns[2]
     assert "most often: epipolar" in warns[2] and "more than half the 10.8 px limit" in warns[3] and "0.12 m" in warns[4]
     assert "check that t is in metres" in plausibility({**cal, "baseline_m": 63.0}, good)[0].lower()
+
+
+# ---------- step types on the stereo path ----------
+
+class TypeScript:
+    """A stub model for `stereo --step-vocab`: boundary checks confirm every cut; type questions are answered in turn
+    from `answers` (cycled): a type text (replied with the number it has in that prompt's list) or a raw reply after
+    '!'; free captions alternate between two that agree; the grouping question gets `groups`."""
+
+    def __init__(self, answers, groups=None):
+        from test_steps import FOLD, FOLD2
+        self.answers, self.groups, self.captions, self.calls = answers, groups, [FOLD, FOLD2], []
+
+    def generate(self, images, prompt, max_tokens=None):
+        import re
+        from PIL import Image
+        kind = ("boundary" if "moment T" in prompt else "type" if "step types listed below" in prompt
+                else "group" if "Group the descriptions" in prompt else "caption")
+        self.calls.append((kind, [Image.open(p).size for p in images], prompt))
+        if kind == "boundary":
+            return '{"before": "fold", "after": "place", "new_step": true}'
+        if kind == "group":
+            return self.groups
+        if kind == "caption":
+            return self.captions[sum(k == "caption" for k, _, _ in self.calls) % 2]
+        answer = self.answers[(sum(k == "type" for k, _, _ in self.calls) - 1) % len(self.answers)]
+        if answer.startswith("!"):
+            return answer[1:]
+        shown = {m.group(2): int(m.group(1)) for m in re.finditer(r"^(\d+)\. (.+)$", prompt, re.M)}
+        return json.dumps({"hands": "move the box", "type": shown.get(answer, 0)})
+
+
+STEREO_TYPES = ["reach for the box", "grasp the box", "carry the box to the left", "release the box"]
+
+
+def stereo_vocab_run(stereo_run, monkeypatch, backend, *extra, name="ds_vocab"):
+    from ego2lerobot import caption
+    from ego2lerobot.cli import main
+    out, _ = stereo_run
+    root = out.parent
+    monkeypatch.setattr(caption, "make_backend", lambda *a, **k: backend)
+    main(["stereo", "--sbs", str(root / "pair.mp4"), "--calib", str(root / "stereo.json"), "--cache",
+          str(root / "ds_cache"), "--width", "64", "--out", str(root / name), "--caption", *extra])
+    meta = root / name / "meta"
+    return (root / name, json.loads((meta / "episodes_info.json").read_text()), json.loads((meta / "run.json").read_text()),
+            json.loads((meta / "step_vocab.json").read_text()), json.loads((root / name / "qc_report.json").read_text()))
+
+
+def test_stereo_step_vocab_file_gives_listed_types_or_other(stereo_run, monkeypatch, tmp_path):
+    from ego2lerobot.vocab import OTHER
+    types = tmp_path / "box_steps.txt"
+    types.write_text("# synthetic box moves\n" + "\n".join(STEREO_TYPES) + "\n")
+    # per step two picks: agreeing / none of these twice / a made-up type then a listed one / two different types
+    backend = TypeScript(["grasp the box", "grasp the box", '!{"type": 0}', '!{"type": 0}',
+                          '!{"type": "lift the carton"}', '!{"type": "lift the carton"}', "release the box",
+                          "reach for the box", "carry the box to the left"])
+    out, info, run, vocab, report = stereo_vocab_run(stereo_run, monkeypatch, backend, "--step-vocab", str(types))
+    assert len(info) >= 4
+    assert all(e["task"] in STEREO_TYPES + [OTHER] for e in info)
+    assert all(e["step_type"] == (STEREO_TYPES.index(e["task"]) + 1 if e["task"] != OTHER else 0) for e in info)
+    assert {(e["step_type"] > 0, e["verified"]) for e in info} == {(True, True), (True, False), (False, False)}
+    assert run["settings"]["stereo"] and run["settings"]["step_vocab"] == "box_steps.txt"
+    assert vocab["types"] == STEREO_TYPES and sum(vocab["episodes_per_type"].values()) == len(info)
+    counts = report["overall"]["step_types"]
+    assert counts["episodes"] == len(info) and counts["agreeing"] + counts["one_pick"] + counts["other"] == len(info)
+    assert counts["asked_again"] >= 1 and counts["outside_list"] == 0
+    kinds = [k for k, _, _ in backend.calls]
+    assert "caption" not in kinds  # every step typed from the list: no free caption asked
+    assert all(sizes[0] == (448, 252) for k, sizes, _ in backend.calls if k == "type")  # the left view
+    assert "| Step types |" in (out / "qc_report.md").read_text()
+
+
+def test_stereo_step_vocab_auto_builds_the_list_from_all_clips_first(stereo_run, monkeypatch):
+    groups = json.dumps({"types": [{"type": "fold the towel", "object": "towel", "steps": [1, 2, 3]}]})
+    backend = TypeScript(["fold the towel"], groups=groups)
+    out, info, run, vocab, report = stereo_vocab_run(stereo_run, monkeypatch, backend, "--step-vocab", "auto",
+                                                     name="ds_auto")
+    assert vocab["source"] == "auto" and vocab["types"] == ["fold the towel"]
+    assert info and all((e["task"], e["step_type"], e["verified"]) == ("fold the towel", 1, True) for e in info)
+    kinds = [k for k, _, _ in backend.calls if k != "boundary"]
+    n = kinds.count("caption")
+    assert kinds == ["caption"] * n + ["group"] + ["type"] * (2 * len(info))  # all first captions, then the list
+    assert (out.parent / "ds_auto_step_vocab.txt").exists() and run["settings"]["step_vocab"] == "auto"
+
+
+def test_stereo_step_vocab_needs_captions(stereo_run):
+    from ego2lerobot.cli import main
+    out, _ = stereo_run
+    root = out.parent
+    with pytest.raises(SystemExit):
+        main(["stereo", "--sbs", str(root / "pair.mp4"), "--calib", str(root / "stereo.json"), "--cache",
+              str(root / "ds_cache"), "--out", str(root / "ds_x"), "--step-vocab", "auto"])
