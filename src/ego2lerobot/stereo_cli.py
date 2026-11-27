@@ -67,6 +67,8 @@ def add_parser(sub) -> None:
     s.add_argument("--step", type=int, default=2, help="keep every Nth frame (2: 30 → 15 fps)")
     s.add_argument("--detect-width", type=int, default=960, help="width each view is resized to for MediaPipe")
     s.add_argument("--preview", type=Path, help="folder for side-by-side preview videos")
+    s.add_argument("--no-language-columns", action="store_true",
+                   help="leave out LeRobot's language columns with the sub-steps (see run --no-language-columns)")
     s.add_argument("--cache", type=Path, help="where detections are kept (default: OUT_cache)")
 
 
@@ -159,8 +161,8 @@ def action_steps(left_video, labels, track, events: dict, captioner, args, min_s
 
 
 def run(args) -> None:
-    from .cli import (CAPTION_KEYS, auto_vocab, drop_reason, events_between, label_step, portable, vocab_from_file,
-                      write_step_vocab)
+    from .cli import (CAPTION_KEYS, auto_vocab, drop_reason, events_between, label_step, language_columns, portable,
+                      vocab_from_file, write_step_vocab)
     from .qc import write_report, write_run_log
     from .segments import find_segments, spread
     from .signals import grasp_events
@@ -247,12 +249,14 @@ def run(args) -> None:
                          "(check the calibration, or lower --min-coverage / --min-seconds)")
     rig = prepared[-1][2]
     write_stereo_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview, checks=checks)
+    language = language_columns(args)
     write_grasp_events(args.out, grasp)
     settings = {"stereo": True, "segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds,
                 "gap_seconds": 1.0, "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step,
                 "width": args.width, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
                 "checks": checks_dict(checks, rig), "head_pose": bool(args.head_pose), "shape_fill": not args.no_fill,
-                "calibration": args.calib[0].name if len(args.calib) == 1 else [c.name for c in args.calib]}
+                "calibration": args.calib[0].name if len(args.calib) == 1 else [c.name for c in args.calib],
+                "language_columns": language}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
         write_step_vocab(args.out, vocab)

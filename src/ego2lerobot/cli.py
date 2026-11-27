@@ -168,13 +168,14 @@ def run(args) -> None:
         print(f"{video.name}: {len(items)} {'steps' if action else 'episodes'}", flush=True)
     write_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview,
                   blur_faces=args.blur_faces)
+    language = language_columns(args)
     write_grasp_events(args.out, grasp)
     from .qc import write_report, write_run_log
     settings = {"segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds, "gap_seconds": 1.0,
                 "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width,
                 "blur_faces": args.blur_faces,
                 "rectify": args.rectify, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
-                "consistent_sides": not args.raw_handedness}
+                "consistent_sides": not args.raw_handedness, "language_columns": language}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
         write_step_vocab(args.out, vocab)
@@ -226,6 +227,17 @@ def needs_first_captions(args) -> bool:
     """Steps need a free first caption unless every step is typed from a --step-vocab FILE (and none are merged)."""
     vocab_file = getattr(args, "step_vocab", None) not in (None, "auto")
     return not (vocab_file and not args.merge_agreeing)
+
+
+def language_columns(args) -> dict | bool:
+    """Sub-steps in LeRobot's language columns (language.py), unless --no-language-columns."""
+    if args.no_language_columns:
+        return False
+    from .language import write_language
+    done = write_language(args.out)
+    if "skipped" in done:
+        print(f"language columns not written: {done['skipped']}", flush=True)
+    return done
 
 
 def vocab_path(out: Path) -> Path:
@@ -321,6 +333,9 @@ def main(argv=None) -> None:
     r.add_argument("--raw-handedness", action="store_true",
                    help="keep MediaPipe's left/right label of every frame; by default each tracked hand gets one label "
                         "from its own frames and, when both hands are in view, from which side its forearm is on")
+    r.add_argument("--no-language-columns", action="store_true",
+                   help="leave out LeRobot's language_persistent and language_events columns (sub-steps as subtask "
+                        "rows); LeRobot versions without them cannot load a dataset that has them")
     r.add_argument("--cache", type=Path, help="where hand detections are kept (default: OUT_cache)")
 
     d = sub.add_parser("detect", help="hand detections for one video")

@@ -2,7 +2,8 @@
 
 REVIEW.json: {"relabel": {"EPISODE_INDEX": "new step name", ...}, "source": "human review"}.
 Rewrites meta/tasks.parquet, the per-frame task_index, the `tasks` column of meta/episodes, total_tasks in
-meta/info.json and meta/episodes_info.json (task, the earlier name as model_task, label_source, verified).
+meta/info.json, meta/episodes_info.json (task, the earlier name as model_task, label_source, verified) and, when the
+dataset has them, the subtask rows of LeRobot's language columns (language.py).
 The files it changes are first copied to *.orig once.
 """
 from __future__ import annotations
@@ -62,6 +63,9 @@ def relabel(dataset: Path, names: dict[int, str], source: str = "human review") 
     info["total_tasks"] = len(tasks)
     ip.write_text(json.dumps(info, indent=4))
     info_path.write_text(json.dumps(episodes, indent=1, ensure_ascii=False))
+    from .language import has_language, write_language
+    if has_language(dataset):  # the subtask rows carry the step names too
+        write_language(dataset)
     return {"episodes": len(episodes), "reviewed": len(names), "renamed": changed, "tasks": len(tasks)}
 
 

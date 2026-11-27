@@ -442,3 +442,14 @@ def test_stereo_step_vocab_needs_captions(stereo_run):
     with pytest.raises(SystemExit):
         main(["stereo", "--sbs", str(root / "pair.mp4"), "--calib", str(root / "stereo.json"), "--cache",
               str(root / "ds_cache"), "--out", str(root / "ds_x"), "--step-vocab", "auto"])
+
+
+def test_stereo_steps_are_subtask_rows_in_lerobot_language_columns(stereo_run):
+    pytest.importorskip("lerobot.datasets.language")
+    from test_language import check_layout, load_with_lerobot
+    out, _ = stereo_run
+    info = json.loads((out / "meta" / "episodes_info.json").read_text())
+    check_layout(out, info)
+    ds = load_with_lerobot(out)
+    assert ds.meta.total_episodes == len(info) == 5
+    assert json.loads((out / "meta" / "run.json").read_text())["settings"]["language_columns"]["episodes_with_subtask"] == 5
