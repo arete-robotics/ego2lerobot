@@ -80,8 +80,8 @@ def render_episode(src: str | Path, robot_ds: str | Path, episode: int, out: str
     width = int(round(size * 16 / 9 / 2)) * 2
     renderer = mujoco.Renderer(model, size, width)
     cam = mujoco.MjvCamera()
-    cam.lookat[:] = (0.6 * spec.centre[0], 0.0, 0.5 * spec.centre[2])
-    cam.distance = 2.0 * spec.scale  # behind the arms, looking forward and down like the wearer
+    cam.lookat[:] = (0.6 * spec.centre[0], 0.0, 0.9 * spec.centre[2])
+    cam.distance = 1.75 * spec.scale  # behind the arms, looking forward and down like the wearer
     cam.azimuth, cam.elevation = 0.0, -40.0
     qadr = {s: [model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{s}/{j}")] for j in spec.joints]
             for s in sides}
