@@ -5,6 +5,8 @@
   ego2lerobot detect VIDEO HANDS.npz
   ego2lerobot prepare VIDEO [VIDEO ...] --out PROXY_DIR [--width 1920 --fps 30]   (4K/60 fps → lighter proxy)
   ego2lerobot qc DATASET                                                          (qc_report.json / .md / .html)
+  ego2lerobot robot DATASET --out ROBOT_DATASET [--robot franka|ur5e|so101] [--hands both|left|right]
+                    [--render EPISODE]                         (joint actions for robot arms, by inverse kinematics)
 """
 from __future__ import annotations
 
@@ -358,6 +360,21 @@ def main(argv=None) -> None:
     verify_cli.add_parser(sub)
     relabel_cli.add_parser(sub)
 
+    b = sub.add_parser("robot", help="robot version of a dataset written by run: joint states and actions by IK")
+    b.add_argument("dataset", type=Path)
+    b.add_argument("--out", type=Path, required=True)
+    b.add_argument("--robot", choices=["franka", "ur5e", "so101"], default="franka",
+                   help="Franka Panda, UR5e or SO-101, from MuJoCo Menagerie (fetched once to ~/.cache/ego2lerobot)")
+    b.add_argument("--hands", choices=["both", "left", "right"], default="both",
+                   help="both: two arms side by side; left or right: one arm")
+    b.add_argument("--orientation", choices=["topdown", "hand"], default="topdown",
+                   help="topdown: the gripper points down and turns with the hand; hand: it copies the hand's whole "
+                        "orientation (monocular hand depth makes this noisy)")
+    b.add_argument("--pitch", type=float, default=45.0, help="how far the head camera looks down, degrees")
+    b.add_argument("--episodes", type=int, nargs="+", help="only these episodes (a quick look; no videos copied)")
+    b.add_argument("--render", type=int, nargs="+", metavar="EPISODE",
+                   help="also write OUT_replay/EPISODE.mp4: the ego video beside the arms replaying it")
+
     args = ap.parse_args(argv)
     if args.cmd == "stereo":
         return stereo_cli.run(args)
@@ -365,6 +382,14 @@ def main(argv=None) -> None:
         return verify_cli.run(args)
     if args.cmd == "relabel":
         return relabel_cli.run(args)
+    if args.cmd == "robot":
+        from .robot_dataset import convert
+        convert(args.dataset, args.out, args.robot, args.hands, args.pitch, args.orientation, args.episodes)
+        if args.render:
+            from .robot_render import render_episode
+            for e in args.render:
+                print(render_episode(args.dataset, args.out, e, args.out.parent / f"{args.out.name}_replay" / f"{e}.mp4"))
+        return
     if args.cmd == "run":
         run(args)
     elif args.cmd == "prepare":

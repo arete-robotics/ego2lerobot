@@ -18,6 +18,7 @@ caption = ["mlx-vlm>=0.3"]
 caption-cuda = ["transformers>=4.57", "accelerate"]  # Qwen3-VL on Linux/NVIDIA; or use --caption-url with a vLLM server
 test = ["pytest"]
 rtmpose = ["rtmlib>=0.0.13", "onnxruntime>=1.16"]  # optional second hand model for `ego2lerobot stereo --rtmpose`
+robot = ["mujoco>=3.2"]  # `ego2lerobot robot`: joint actions for Franka Panda, UR5e and SO-101 arms
 
 [project.scripts]
 ego2lerobot = "ego2lerobot.cli:main"

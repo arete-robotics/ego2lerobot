@@ -5,3 +5,4 @@ __pycache__/
 *_cache/
 *.mp4
 !assets/*.mp4
+MUJOCO_LOG.TXT

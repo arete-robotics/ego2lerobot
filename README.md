@@ -178,6 +178,19 @@ Limits: the pose drifts when the wearer walks on, because nothing corrects it gl
 
 **A calibration check comes with it.** The footage above is published as rectified with no lens distortion. Rotations about the two image axes came out 9% to 18% smaller than the gyro's, while rotation about the viewing axis was right. That pattern points to lens distortion left in the pictures. `ego2lerobot.odometry.fit_distortion` measures one radial term from the footage alone: it tracks the head with several candidate values and keeps the one where scene points triangulated in one frame land best in later frames. Six clips gave −0.020 to −0.038 (median −0.030). With that value the rotation ratios rose to 0.92 to 0.97, and the rows of the two views agreed better (90th percentile 1.6 to 2.4 px, from 2.2 to 4.6 px). It refines a pinhole calibration; it does not replace a proper one.
 
+## Robot arms
+
+```bash
+pip install "ego2lerobot[robot]"
+ego2lerobot robot DATASET --out DATASET_franka --robot franka --render 0 5
+```
+
+`robot` turns a dataset written by `run` into one for robot arms: Franka Panda, UR5e or SO-101, two arms side by side (`--hands both`) or one. Each hand becomes a parallel gripper. The tool follows the midpoint of the thumb and index tips, the gripper opens with their distance, and the wrist turns with the line from thumb to index. By default the gripper points down (`--orientation topdown`), because monocular hand depth makes the direction the fingers point too noisy to copy; `--orientation hand` copies it anyway. Joints come from inverse kinematics in MuJoCo, start in the pose of the first frame with a hand, and never move faster than the maker's joint speed limit.
+
+New columns per frame: `observation.state` (joints and gripper of each arm), `action` (the next frame's state), `observation.robot.tool` (the target in each arm's base frame) and `observation.robot.valid` (1 where the hand was in view and the arm got within 2 cm and 35° of the target). `meta/robot.json` records the model, its Menagerie commit and per-episode reach. Videos are hard-linked, not copied. `--render` writes the ego video beside the arms replaying it.
+
+On the 211 episodes of the public sample (37,030 frames, two arms), a hand was in view in 76% of arm-frames. Of those, the arm reached the target in 87% (Franka), 96% (UR5e) and 92% (SO-101). About two thirds of the misses are hand moves faster than the joints may follow. The camera-to-robot placement is one fixed guess (head pitched down 45°, hands centred on the arms' work area), not a calibration.
+
 ## Check footage before you label or buy it
 
 ```bash
@@ -214,6 +227,7 @@ It does not yet check how often hands are in view. Run `ego2lerobot run` and `eg
 - **Code:** Apache 2.0.
 - **Models it downloads:** MediaPipe Hand Landmarker (Apache 2.0) and Qwen3-VL (Apache 2.0). Both allow commercial use.
 - **Optional, off by default:** RTMPose-m hand weights (OpenMMLab), only with `stereo --rtmpose`. Their training data includes research-only datasets; check the terms before commercial use.
+- **Robot models,** fetched by `ego2lerobot robot` from MuJoCo Menagerie: Franka Panda and SO-101 (Apache 2.0), UR5e (BSD 3-Clause).
 - **No MANO-based models** are used, because MANO is non-commercial.
 
 ## Labelling as a service
