@@ -181,7 +181,7 @@ Limits: the pose drifts when the wearer walks on, because nothing corrects it gl
 ## Robot arms
 
 ```bash
-pip install "ego2lerobot[robot]"
+pip install "ego2lerobot[robot] @ git+https://github.com/arete-robotics/ego2lerobot"
 ego2lerobot robot DATASET --out DATASET_franka --robot franka --render 0 5
 ```
 
