@@ -189,7 +189,7 @@ ego2lerobot robot DATASET --out DATASET_franka --robot franka --render 0 5
 
 New columns per frame: `observation.state` (joints and gripper of each arm), `action` (the next frame's state), `observation.robot.tool` (the target in each arm's base frame) and `observation.robot.valid` (1 where the hand was in view and the arm got within 2 cm and 35° of the target). `meta/robot.json` records the model, its Menagerie commit and per-episode reach. Videos are hard-linked, not copied. `--render` writes the ego video beside the arms replaying it.
 
-On the 211 episodes of the public sample (37,030 frames, two arms), a hand was in view in 76% of arm-frames. Of those, the arm reached the target in 87% (Franka), 96% (UR5e) and 92% (SO-101). About two thirds of the misses are hand moves faster than the joints may follow. The camera-to-robot placement is one fixed guess (head pitched down 45°, hands centred on the arms' work area), not a calibration.
+On all 1,807 episodes of Egocentric-10K Actions 3.0 (325,748 frames, two arms), a hand was in view in 72% of arm-frames. Of those, the arm reached the target in 87% (Franka), 95% (UR5e) and 92% (SO-101). On a 211-episode subset, about two thirds of the Franka and SO-101 misses were hand moves faster than the joints may follow. The camera-to-robot placement is one fixed guess (head pitched down 45°, hands centred on the arms' work area), not a calibration.
 
 ## Check footage before you label or buy it
 
