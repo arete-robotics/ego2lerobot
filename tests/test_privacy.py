@@ -1,4 +1,5 @@
-"""Face blurring (--blur-faces): boxes held across frames, boxes on the wearer's hands ignored, `run` off by default."""
+"""Face blurring (--blur-faces): boxes held across frames, boxes on the wearer's hands ignored, the hands kept sharp inside
+blurred and manual boxes, `run` off by default."""
 import json
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from ego2lerobot.privacy import FaceBlurrer, hand_boxes, overlap
+from ego2lerobot.privacy import FaceBlurrer, hand_boxes, hull, overlap
 
 
 class Faces:
@@ -48,6 +49,58 @@ def test_a_face_is_held_for_a_few_frames_and_hands_are_not_faces():
     changed = [k for k in range(12) if (frames[k] != before[k]).any()]
     assert changed == [3, 4, 5, 6, 7]
     assert (frames[9] == before[9]).all()
+
+
+def hand_at(x0, y0, size=12, seed=1):
+    """21 keypoints (x, y) of one hand, spread over a `size`-pixel square at (x0, y0)."""
+    rng = np.random.default_rng(seed)
+    pts = rng.uniform(0, size, (21, 2)) + (x0, y0)
+    pts[:4] = [(x0, y0), (x0 + size, y0), (x0, y0 + size), (x0 + size, y0 + size)]
+    return pts
+
+
+def hand_mask(pts, h=60, w=80):
+    import cv2
+
+    mask = np.zeros((h, w), np.uint8)
+    cv2.fillConvexPoly(mask, hull(pts), 1)
+    return mask.astype(bool)
+
+
+def test_a_manual_box_is_blurred_but_the_hand_inside_it_stays_sharp():
+    frames = noise(3)
+    before = [f.copy() for f in frames]
+    pts = hand_at(44, 24)
+    box = (30, 10, 40, 40)  # covers the hand and the pixels around it
+    extra = [[], [box], []]
+    out = FaceBlurrer(80, 60, pad=0.0, hold=0, detector=Faces([])).episode(frames, hand_points=[[pts]] * 3,
+                                                                           extra=extra)
+    assert out == {"frames_with_face": 0, "frames_blurred": 1, "boxes_on_hands_dropped": 0}
+    assert (frames[0] == before[0]).all() and (frames[2] == before[2]).all()
+    hand = hand_mask(pts)
+    inside = np.zeros((60, 80), bool)
+    inside[10:50, 30:70] = True
+    assert hand.sum() > 200 and (inside & ~hand).sum() > 400
+    assert (frames[1][hand] == before[1][hand]).all()
+    ring = inside & ~hand
+    assert frames[1][ring].std() < before[1][ring].std() / 3
+    assert (frames[1][~inside] == before[1][~inside]).all()
+
+
+def test_a_box_on_the_hand_is_dropped_and_a_face_beside_it_is_blurred_around_the_hand():
+    frames = noise(1)
+    before = frames[0].copy()
+    pts = hand_at(44, 24)
+    on_hand, face = (46, 26, 8, 8), (30, 10, 20, 20)  # a fist detection; a face that touches the hand
+    out = FaceBlurrer(80, 60, pad=0.0, hold=0, detector=Faces([[on_hand, face]])).episode(frames,
+                                                                                          hand_points=[[pts]])
+    assert out == {"frames_with_face": 1, "frames_blurred": 1, "boxes_on_hands_dropped": 1}
+    hand = hand_mask(pts)
+    inside = np.zeros((60, 80), bool)
+    inside[10:30, 30:50] = True
+    assert (inside & hand).sum() > 20
+    assert (frames[0][hand] == before[hand]).all()
+    assert frames[0][inside & ~hand].std() < before[inside & ~hand].std() / 3
 
 
 def test_hand_boxes_and_overlap():
