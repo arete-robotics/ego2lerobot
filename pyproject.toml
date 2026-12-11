@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ego2lerobot"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Turn first-person video into LeRobot datasets: hand keypoints, wrist and grip actions, language instructions"
 readme = "README.md"
 license = "Apache-2.0"
@@ -19,6 +19,9 @@ caption-cuda = ["transformers>=4.57", "accelerate"]  # Qwen3-VL on Linux/NVIDIA;
 test = ["pytest"]
 rtmpose = ["rtmlib>=0.0.13", "onnxruntime>=1.16"]  # optional second hand model for `ego2lerobot stereo --rtmpose`
 robot = ["mujoco>=3.2"]  # `ego2lerobot robot`: joint actions for Franka Panda, UR5e and SO-101 arms
+
+[tool.hatch.version]
+path = "src/ego2lerobot/__init__.py"
 
 [project.scripts]
 ego2lerobot = "ego2lerobot.cli:main"

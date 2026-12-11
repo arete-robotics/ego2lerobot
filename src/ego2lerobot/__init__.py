@@ -4,4 +4,4 @@ from .hands import HandTrack, detect, end_effector, place_hand
 from .segments import Segment, find_segments
 
 __all__ = ["Camera", "HandTrack", "Segment", "detect", "end_effector", "find_segments", "place_hand"]
-__version__ = "0.1.0"
+__version__ = "1.0.0"
