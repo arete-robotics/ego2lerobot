@@ -16,8 +16,9 @@ pip install "ego2lerobot[caption] @ git+https://github.com/arete-robotics/ego2le
 # ... or on Linux with an NVIDIA GPU (see docs/linux_gpu.md):
 pip install "ego2lerobot[caption-cuda] @ git+https://github.com/arete-robotics/ego2lerobot"
 ```
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
-## Use
+## Quick start
 ```bash
 # Calibrated camera (OpenCV pinhole or fisheye intrinsics as JSON, e.g. Egocentric-10K's intrinsics.json)
 ego2lerobot run videos/*.mp4 --out my_dataset --intrinsics intrinsics.json --caption --preview previews/
@@ -45,6 +46,10 @@ OpenCV). A box is enlarged and held for four frames on each side, so a face miss
 on the wearer's own hands are ignored, since close views of fists look like faces to the detector. Hands are detected
 on the original video, so the labels do not change. The counts per episode go to `privacy` in
 `meta/episodes_info.json` and the totals to the QC report. Check the delivered video yourself before you share it.
+In Python, `ego2lerobot.privacy.FaceBlurrer` takes more: `second_score` adds MediaPipe BlazeFace full range as a
+second detector, `upscale_score` runs YuNet again on a 2x upscale for small faces, `hand_points` keeps the wearer's
+hands sharp inside blurred boxes, and `extra` blurs boxes from a manual review. Egocentric-10K Actions 3.0 was
+blurred this way.
 
 **Step types.** A workstation repeats a few kinds of step. With `--step-vocab` the model picks one of them for each
 step instead of writing a free caption:
@@ -221,11 +226,12 @@ It does not yet check how often hands are in view. Run `ego2lerobot run` and `eg
   two agreeing picks still got a free caption; they have not been measured again since such steps get a listed type
   or `other`.
 - Step boundaries come from noisy hand signals and one model's judgement; expect missed and extra cuts, especially for short steps (about 2 s) and when the hands leave the view. One long repeated action (inserting cables one after another) is often cut into several 2–5 s steps with the same instruction; `--merge-agreeing` joins neighbours whose captions agree, at the cost of sometimes joining two different actions.
-- The language step needs Apple silicon or a GPU. The GPU path is new and not yet verified on real hardware (checklist in [docs/linux_gpu.md](docs/linux_gpu.md)). Detection, 3D, export and the QC report run anywhere Python runs.
+- The language step needs Apple silicon or a GPU. On an NVIDIA GPU the transformers path has been run end to end on an RTX 4090; the vLLM path has only been checked against a fake server (status and checklist in [docs/linux_gpu.md](docs/linux_gpu.md)). Detection, 3D, export and the QC report run anywhere Python runs.
 
 ## Licences
 - **Code:** Apache 2.0.
 - **Models it downloads:** MediaPipe Hand Landmarker (Apache 2.0) and Qwen3-VL (Apache 2.0). Both allow commercial use.
+- **Face detectors,** only with `--blur-faces` or `FaceBlurrer`: YuNet from OpenCV Zoo (MIT) and, if asked for, MediaPipe BlazeFace full range (Apache 2.0).
 - **Optional, off by default:** RTMPose-m hand weights (OpenMMLab), only with `stereo --rtmpose`. Their training data includes research-only datasets; check the terms before commercial use.
 - **Robot models,** fetched by `ego2lerobot robot` from MuJoCo Menagerie: Franka Panda and SO-101 (Apache 2.0), UR5e (BSD 3-Clause).
 - **No MANO-based models** are used, because MANO is non-commercial.

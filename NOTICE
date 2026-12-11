@@ -4,6 +4,11 @@ Copyright 2026 Zhao Liu / Arete Robotics
 This product downloads and runs third-party models that are not included in this repository:
 - MediaPipe Hand Landmarker, Copyright Google LLC, Apache License 2.0
 - Qwen3-VL (optional, for captions), Copyright Alibaba Cloud, Apache License 2.0
+- YuNet face detector (optional, `--blur-faces`), OpenCV Zoo, MIT License
+- MediaPipe BlazeFace full range face detector (optional, `FaceBlurrer(second_score=...)`), Copyright Google LLC,
+  Apache License 2.0
+- Robot models (optional, `ego2lerobot robot`) from MuJoCo Menagerie: Franka Panda and SO-101 under the Apache
+  License 2.0, UR5e under the BSD 3-Clause License
 - RTMPose-m hand model (optional, off by default, `stereo --rtmpose`), OpenMMLab, via rtmlib (Apache License 2.0);
   the weights were trained on datasets that include FreiHAND and RHD, which are licensed for research use only
 
