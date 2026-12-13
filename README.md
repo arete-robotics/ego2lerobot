@@ -31,6 +31,12 @@ ego2lerobot run clip.mp4 --out my_dataset --hfov 90 --default-task "fold the tow
 ego2lerobot prepare raw/*.MP4 --out proxy/
 ego2lerobot run proxy/*.mp4 --out my_dataset --camera action-ultrawide --preview previews/
 ```
+Each example writes a new dataset. `--out` must be a new or empty folder; add `--overwrite` to replace a dataset
+written before. A folder that holds the input videos, or that is not a LeRobot dataset, is never replaced.
+`--step 2` (the default) halves the frame rate, rounded to whole frames per second. Frames are picked by their
+timestamps, so a 25 fps video is stored at 12 fps without speeding up, and in a phone video with a variable frame rate
+each hand label stays on its own frame.
+
 `--camera action-ultrawide` is a nominal lens (equidistant fisheye, 124° horizontal, from a 155° spec-sheet FOV), not a
 calibration; a checkerboard calibration passed as `--intrinsics` is always better. `--rectify` runs hand detection on a
 rectilinear view of a fisheye frame and maps the keypoints back; it is off by default because on calibrated
@@ -50,7 +56,7 @@ on the original video, so the labels do not change. The counts per episode go to
 In Python, `ego2lerobot.privacy.FaceBlurrer` takes more: `second_score` adds MediaPipe BlazeFace full range as a
 second detector, `upscale_score` runs YuNet again on a 2x upscale for small faces, `hand_points` keeps the wearer's
 hands sharp inside blurred boxes, and `extra` blurs boxes from a manual review. Egocentric-10K Actions 3.0 was
-blurred this way.
+blurred this way. Captions made on a remote server (`--caption-url`) see the frames before blurring.
 
 **Step types.** A workstation repeats a few kinds of step. With `--step-vocab` the model picks one of them for each
 step instead of writing a free caption:
@@ -64,7 +70,11 @@ See *How it works*, step 7.
 
 `--segment fixed` reproduces datasets made before sub-steps (version 0.1): stretches with hands in view split into
 equal parts of at most `--max-seconds`, 3 s minimum, and the earlier one-question captions.
-`ego2lerobot qc my_dataset` rebuilds it.
+`ego2lerobot qc my_dataset` rebuilds the QC report.
+`ego2lerobot relabel my_dataset review.json` applies names a reviewer wrote, with review.json like
+`{"relabel": {"3": "fold the left flap"}, "source": "human review"}`. The model's own label stays in
+`meta/episodes_info.json` as `model_task` and similar fields, and other language annotations are kept. Run `qc` again
+afterwards.
 Then load the result:
 ```python
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -81,18 +91,22 @@ ds = LeRobotDataset("local/ego2lerobot", root="my_dataset")
 | `observation.hands.valid` | 2 | Hand found (1) or not (0) |
 | `observation.hands.ee` | 20 | Per hand: wrist xyz, palm rotation (6D), thumb–index pinch distance |
 | `action` | 20 | `observation.hands.ee` of the next kept frame |
-| `task` | text | Per episode (one sub-step): from `--caption`, or `--default-task` |
+| `task` | text | Per episode (one sub-step): from `--caption`, or `--default-task`. The data files hold `task_index`; LeRobot's reader returns the text from `meta/tasks.parquet` |
 | `language_persistent` | list | LeRobot's language column: the episode's sub-step as one row of style `subtask` |
 | `language_events` | list | LeRobot's language column for timed events: empty |
 
 The two language columns follow the layout of LeRobot's `lerobot-annotate`. Each episode cut at action boundaries is one sub-step, so its `language_persistent` list (the same on every frame) holds one row: role `assistant`, content the step's instruction, style `subtask`, timestamp the episode's first frame. Episodes made with `--segment fixed` get empty lists. `task`, `meta/tasks.parquet` and `meta/episodes_info.json` are unchanged, and `ego2lerobot relabel` updates the rows too. Loading them needs a LeRobot version that knows these columns (we tested 0.7); `--no-language-columns` leaves them out for older versions.
 
-`meta/episodes_info.json` holds, per episode: source video and frames, how its start and end were chosen (`cuts`), the
-object, touched objects, `verified` and `confidence` of the instruction with the second caption (`check`), grasp and
-release events (seconds from the episode start) and hand coverage; with `--step-vocab` also `step_type`, the 1-based
-number of the episode's type in `meta/step_vocab.json` (0: none of the listed types, task `other`). `meta/grasp_events.json` has the grasp/release
-timeline of each hand over the whole video; `meta/run.json` the settings, every candidate boundary with the model's
-decision, and every step found, kept or not.
+`meta/episodes_info.json` holds, per episode: source video and frames, hand coverage, and grasp and release events
+(seconds from the episode start); with `--segment action` (the default) also how its start and end were chosen
+(`cuts`). With `--caption` it adds the object (`object`, `objects`) and the `verified` and `confidence` of the
+instruction with the second caption (`check`); with `--segment fixed` the one-question caption's `steps` and `objects`
+instead. With `--step-vocab`, `step_type` (the 1-based number of the episode's type in `meta/step_vocab.json`, 0 for
+none of the listed types, task `other`), `verified`, `confidence` and `check` take the place of the free caption's
+fields. When `--step-vocab auto` builds no list, `meta/step_vocab.json` says so (`active: false` and
+`fallback_reason`) and the steps keep free captions. `meta/grasp_events.json` has the grasp/release timeline of each
+hand over the whole video; `meta/run.json` the settings, every candidate boundary with the model's decision, and
+every step found, kept or not.
 
 ## How it works
 1. **Hands**: [MediaPipe Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) in video mode, two hands, on every frame. MediaPipe labels left and right in each frame on its own, so a hand's label can flip for a few frames, and one hand is sometimes found twice. The tool links the detections frame to frame by position and gives each tracked hand one label: the one its own frames give most weight, and, while both hands are in view and apart, the side its forearm is on. Two hands in view together never get the same label. When MediaPipe gives two hands the same label in one frame, both are kept and the one further left is the left hand (before, one was dropped; on a 100 s Egocentric-10K clip, keeping both gave 6% more hand detections). The cache keeps MediaPipe's labels; `--raw-handedness` uses them as they are.
@@ -103,7 +117,9 @@ decision, and every step found, kept or not.
 6. **Language** (optional): [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct) sees three full frames of the step and three close-ups cropped around the hands (so that what is in the hands counts, not finished items in the background) and writes an imperative instruction naming the object. Each step is then captioned a second time from other moments of the step, without the first answer; if the two disagree on the action or the object, or the instruction is not an imperative naming the object, the step is kept but marked `verified: false` (`--drop-unverified` leaves it out). It runs locally through [MLX](https://github.com/Blaizzy/mlx-vlm) on Apple silicon, through Hugging Face transformers on an NVIDIA GPU (`--caption-backend transformers`), or on any OpenAI-compatible server such as vLLM (`--caption-url http://host:8000/v1`). Same prompts and output for all three; see [docs/linux_gpu.md](docs/linux_gpu.md). Steps it calls idle are dropped.
 7. **Step types** (optional, `--step-vocab`): the model gets the same images as for a caption and the numbered list of step types, and answers with one number, or 0 for "none of these". A second pick, from the other moments of the step and with the list rotated by half its length (so every type has another number and a preference for a position does not look like agreement), must give the same type. Then the step's `task` is that type's text, `step_type` its number and `verified: true`. A reply that is not a number of the list, such as a new type in the model's own words, is asked once more with a note that only the numbers count. When only one pick chooses a type, or the two choose different ones, the step gets the type of the first pick that chose one and `verified: false`. When neither chooses a listed type, its task is `other` and `step_type` 0. No step gets a free text type. The QC report counts the steps of each kind and how often a pick was asked again. `--step-vocab auto` first writes a free caption for every step, asks the model (text only) to group the captions into 4 to 12 step types, and drops types that fewer than two captions support or that name an object found in only one caption; the list is saved next to the dataset as `OUT_step_vocab.txt`, and the proposals with the reason for each drop go to `meta/step_vocab.json`.
 
-Everything runs locally; no video leaves your machine.
+With MLX or transformers everything runs on your machine. With `--caption-url`, the frames and hand close-ups of
+every step go to that server, cut from the original video, so faces in them are not blurred even with `--blur-faces`.
+Use a server you control. Its key is read from `EGO2LEROBOT_CAPTION_API_KEY`, never from `OPENAI_API_KEY`.
 
 ## Stereo
 With a calibrated head-mounted stereo pair, `ego2lerobot stereo` measures hand depth by triangulation instead of estimating it from hand size.
@@ -188,12 +204,12 @@ Limits: the pose drifts when the wearer walks on, because nothing corrects it gl
 
 ```bash
 pip install "ego2lerobot[robot] @ git+https://github.com/arete-robotics/ego2lerobot"
-ego2lerobot robot DATASET --out DATASET_franka --robot franka --render 0 5
+ego2lerobot robot DATASET --out DATASET_franka --robot franka --render 0
 ```
 
 `robot` turns a dataset written by `run` into one for robot arms: Franka Panda, UR5e or SO-101, two arms side by side (`--hands both`) or one. Each hand becomes a parallel gripper. The tool follows the midpoint of the thumb and index tips, the gripper opens with their distance, and the wrist turns with the line from thumb to index. By default the gripper points down (`--orientation topdown`), because monocular hand depth makes the direction the fingers point too noisy to copy; `--orientation hand` copies it anyway. Joints come from inverse kinematics in MuJoCo, start in the pose of the first frame with a hand, and never move faster than the maker's joint speed limit.
 
-New columns per frame: `observation.state` (joints and gripper of each arm), `action` (the next frame's state), `observation.robot.tool` (the target in each arm's base frame) and `observation.robot.valid` (1 where the hand was in view and the arm got within 2 cm and 35° of the target). `meta/robot.json` records the model, its Menagerie commit and per-episode reach. Videos are hard-linked, not copied. `--render` writes the ego video beside the arms replaying it.
+New columns per frame: `observation.state` (joints and gripper of each arm), `action` (the next frame's state), `observation.robot.tool` (the target in each arm's base frame) and `observation.robot.valid` (1 where the arm got within 2 cm and 35° of the target, on frames where the hand was tracked or that lie in a gap of at most 0.5 s filled by interpolation; for SO-101 with `--orientation hand` only the pointing direction is checked). `meta/robot.json` records the model, its Menagerie commit and per-episode reach. Videos are hard-linked when the output is on the same disk, and copied otherwise. `--episodes 3 7` converts only those episodes, into a complete dataset numbered from 0 (`meta/robot.json` lists their numbers in the source). `--render` writes the ego video beside the arms replaying it, for episode numbers of the source dataset.
 
 On all 1,807 episodes of Egocentric-10K Actions 3.0 (325,748 frames, two arms), a hand was in view in 72% of arm-frames. Of those, the arm reached the target in 87% (Franka), 95% (UR5e) and 92% (SO-101). On a 211-episode subset, about two thirds of the Franka and SO-101 misses were hand moves faster than the joints may follow. The camera-to-robot placement is one fixed guess (head pitched down 45°, hands centred on the arms' work area), not a calibration.
 
@@ -207,9 +223,9 @@ ego2lerobot verify FOLDER --claim width=1920 --claim height=1080 --claim fps=60 
 
 - **Video:** size, codec, audio, frame rate measured from the timestamps, the median and 99th percentile frame interval, and how many frames are missing.
 - **IMU:** samples over duration, which stays right when the intervals alternate. Empty files are listed.
-- **Stereo pairs:** files named left and right are matched. You get both frame counts, the offset between the two clocks, and whether the rows of the two views line up. The row check matches background features between the views (it needs OpenCV). A pair sold as rectified should show an offset near zero.
-- **Repeated footage:** every pair of videos is compared. "Same recording" means the same pictures, even after trimming or re-encoding. "Same moment, other camera" means the same motion seen from a second camera, as in a stereo pair or two phones strapped together.
-- **Spec claims:** each `--claim` becomes one row: what the sheet says, what the files show, and whether they match.
+- **Stereo pairs:** files named left and right are matched. You get both frame counts, the difference of their first timestamps, how far their frame times drift apart after that, and whether the rows of the two views line up. The timestamps show each file's own clock, so a constant delay between the two shutters does not show. The row check matches background features between the views (it needs OpenCV). A pair sold as rectified should show a row offset near zero.
+- **Repeated footage:** every pair of videos is compared. "Same recording" means the same pictures, even after trimming or re-encoding. "Same moment, other camera" means the same motion seen from a second camera, as in a stereo pair or two phones strapped together. Videos that overlap for less than 20 s are not compared.
+- **Spec claims:** each `--claim` becomes one row: what the sheet says, what the files show, and whether they match. Claims are `width`, `height`, `fps`, `audio` and `imu_hz`; another name, or the same one twice, stops the command.
 
 It does not yet check how often hands are in view. Run `ego2lerobot run` and `ego2lerobot qc` for that.
 

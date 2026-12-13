@@ -49,7 +49,8 @@ def add_parser(sub) -> None:
     s.add_argument("--caption", action="store_true", help="instructions from Qwen3-VL on the left view (see run --caption)")
     s.add_argument("--caption-backend", default="auto", choices=["auto", "mlx", "transformers", "openai"],
                    help="auto: openai if --caption-url is given, else mlx on Apple silicon, else transformers")
-    s.add_argument("--caption-url", help="OpenAI-compatible server, e.g. http://localhost:8000/v1 (vLLM)")
+    s.add_argument("--caption-url", help="OpenAI-compatible server, e.g. http://localhost:8000/v1 (vLLM); frames of each step are sent to it "
+                        "unblurred, and its key is read from EGO2LEROBOT_CAPTION_API_KEY")
     s.add_argument("--caption-model", help="model id (default depends on the backend; see caption.DEFAULT_MODELS)")
     s.add_argument("--default-task", default="manipulate objects with the hands")
     s.add_argument("--segment", choices=["action", "fixed"], default="action",

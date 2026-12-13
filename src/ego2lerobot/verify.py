@@ -212,8 +212,12 @@ def pair_facts(left: Path, right: Path, rows: bool = True) -> dict:
             return np.sort(np.asarray([q.pts for q in c.demux(v) if q.pts is not None and q.size], float)) * float(v.time_base)
     a, b = stamps(left), stamps(right)
     n = min(len(a), len(b))
+    # clock_offset_*: how far the two files' frame times drift apart once both are counted from their own first
+    # frame. A constant offset between the cameras' starts does not show here; start_offset_ms is the difference of
+    # the first timestamps, which says when each file starts on its own clock, not when the shutters fired.
     off = np.abs((a[:n] - a[0]) - (b[:n] - b[0])) * 1e3
     out = {"left": str(left), "right": str(right), "frames_left": len(a), "frames_right": len(b),
+           "start_offset_ms": round(float(b[0] - a[0]) * 1e3, 3) if n else None,
            "clock_offset_ms_median": round(float(np.median(off)), 3), "clock_offset_ms_max": round(float(off.max()), 3)}
     if rows:
         out["rows"] = row_alignment(left, right)
@@ -280,8 +284,26 @@ def row_alignment(left: Path, right: Path, frames: int = 6) -> dict | None:
     return out
 
 
+CLAIMS = ("width", "height", "fps", "audio", "imu_hz")
+
+
+def parse_claims(texts: list[str]) -> dict:
+    """KEY=VALUE claims from the command line; an unknown or repeated key stops the command."""
+    claims = {}
+    for text in texts:
+        key, sep, value = text.partition("=")
+        key = key.strip()
+        if not sep or key not in CLAIMS:
+            raise SystemExit(f"--claim {text}: use KEY=VALUE with KEY one of {', '.join(CLAIMS)}")
+        if key in claims:
+            raise SystemExit(f"--claim {key} given twice")
+        claims[key] = value.strip()
+    return claims
+
+
 def check_claims(claims: dict, videos: list[dict], imus: list[dict]) -> list[dict]:
-    """One row per claim: what the sheet says, what the files show, and whether they agree."""
+    """One row per claim: what the sheet says, what the files show, and whether they agree. A video claim with no
+    readable video gets a row that says so and does not match."""
     rows = []
     ok_videos = [v for v in videos if "error" not in v]
 
@@ -305,6 +327,10 @@ def check_claims(claims: dict, videos: list[dict], imus: list[dict]) -> list[dic
             want = str(claims["audio"]).lower() in ("1", "true", "yes")
             got = [v["audio"] for v in ok_videos]
             row("audio", want, spread(got), all(g == want for g in got))
+    else:
+        for key in ("width", "height", "fps", "audio"):
+            if key in claims:
+                row(key, claims[key], "no readable video", False)
     if "imu_hz" in claims:
         got = [m["hz"] for m in imus if "hz" in m]
         row("imu_hz", claims["imu_hz"], spread([round(g) for g in got]) if got else "no readable IMU file",
@@ -385,8 +411,8 @@ def to_markdown(report: dict) -> str:
                        f"| {name} | {m['samples']} | {m['hz']} | {m['hz_from_median_interval']} | {m['gaps']} |")
     if report["stereo_pairs"]:
         out += ["", "## Stereo pairs", "",
-                "| Left | Right | Frames | Clock offset median / max (ms) | Row offset median (px) | Offset change across / down (px per 1000 px) | Rows line up |",
-                "|---|---|---|---|---|---|---|"]
+                "| Left | Right | Frames | Start offset (ms) | Timing drift median / max (ms) | Row offset median (px) | Offset change across / down (px per 1000 px) | Rows line up |",
+                "|---|---|---|---|---|---|---|---|"]
         for p in report["stereo_pairs"]:
             r = p.get("rows") or {}
             if "row_offset_px_median" in r:
@@ -395,7 +421,7 @@ def to_markdown(report: dict) -> str:
             else:
                 rows = f"{r.get('error', 'not checked (needs OpenCV)')} | | "
             out.append(f"| {Path(p['left']).name} | {Path(p['right']).name} | {p['frames_left']} / {p['frames_right']} | "
-                       f"{p['clock_offset_ms_median']} / {p['clock_offset_ms_max']} | {rows} |")
+                       f"{p.get('start_offset_ms')} | {p['clock_offset_ms_median']} / {p['clock_offset_ms_max']} | {rows} |")
     if report["repeats"]:
         out += ["", "## Repeated footage", "", "| A | B | Finding | Picture match | Motion match | Offset (s) | Overlap (s) |", "|---|---|---|---|---|---|---|"]
         out += [f"| {Path(r['a']).name} | {Path(r['b']).name} | {r['verdict']}{' (stereo pair)' if r['stereo_pair'] else ''} | "
@@ -413,7 +439,7 @@ def add_parser(sub):
 
 
 def run(args) -> int:
-    claims = dict(c.split("=", 1) for c in args.claim)
+    claims = parse_claims(args.claim)
     report = verify(args.paths, claims, duplicates=not args.no_repeats)
     text = to_markdown(report)
     if args.out:

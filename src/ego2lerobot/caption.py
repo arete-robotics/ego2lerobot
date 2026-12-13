@@ -162,14 +162,19 @@ class TransformersBackend:
         return self.processor.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
 
 
+API_KEY_ENV = "EGO2LEROBOT_CAPTION_API_KEY"
+
+
 class OpenAIBackend:
-    """An OpenAI-compatible /chat/completions endpoint (vLLM, SGLang, ...). Images go inline as base64 JPEG."""
+    """An OpenAI-compatible /chat/completions endpoint (vLLM, SGLang, ...). Images go inline as base64 JPEG: the
+    frames and hand close-ups of each step, cut from the original video (before --blur-faces). A key for the server
+    is read from EGO2LEROBOT_CAPTION_API_KEY only, so that a key meant for another service is never sent to it."""
 
     def __init__(self, model: str | None = None, url: str = "http://localhost:8000/v1", api_key: str | None = None,
                  timeout: float = 300.0):
         self.model = model or DEFAULT_MODELS["openai"]
         self.url = url.rstrip("/") + "/chat/completions"
-        self.api_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
+        self.api_key = api_key if api_key is not None else os.environ.get(API_KEY_ENV, "")
         self.timeout = timeout
 
     def generate(self, images: list[str], prompt: str, max_tokens: int = MAX_TOKENS) -> str:

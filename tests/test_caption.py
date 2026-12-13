@@ -108,3 +108,12 @@ def test_openai_backend_request_and_reply(video):
     assert [c["type"] for c in content] == ["image_url"] * 4 + ["text"]
     assert content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert content[-1]["text"] == PROMPT.format(n=4)
+
+
+def test_a_caption_server_never_gets_the_openai_key(monkeypatch):
+    from ego2lerobot.caption import OpenAIBackend
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-meant-for-openai")
+    monkeypatch.delenv("EGO2LEROBOT_CAPTION_API_KEY", raising=False)
+    assert OpenAIBackend(url="http://example.invalid/v1").api_key == ""
+    monkeypatch.setenv("EGO2LEROBOT_CAPTION_API_KEY", "vllm-key")
+    assert OpenAIBackend(url="http://example.invalid/v1").api_key == "vllm-key"
