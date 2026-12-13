@@ -101,3 +101,26 @@ def test_sample_slots_keep_time_when_the_rate_does_not_divide():
     assert set(np.diff(slots)) <= {2, 3}
     error = np.abs(np.array(slots) / 25.0 - np.arange(len(slots)) / 12)
     assert error.max() <= 0.5 / 25 + 1e-9  # never more than half a source frame off, where every 2nd frame drifts 0.6 s
+
+
+def test_an_episode_of_one_frame_after_ten_longer_ones_is_left_out(tmp_path):
+    """LeRobot 0.7.1 writes episode metadata ten at a time and could not add a one-frame episode to a batch of longer
+    ones (its statistics have another shape), so the export leaves such episodes out."""
+    pytest.importorskip("lerobot")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from ego2lerobot.camera import Camera
+    from ego2lerobot.export import Episode, write_dataset
+    from ego2lerobot.hands import HandTrack
+    from ego2lerobot.segments import Segment
+
+    n = 24
+    video = write_video(tmp_path / "clip.mp4", list(range(n)))
+    track = HandTrack(np.zeros((n, 2, 21, 2), np.float32), np.zeros((n, 2, 21, 3), np.float32),
+                      np.zeros((n, 2), np.float32), 30.0, 32, 16)
+    camera = Camera.from_fov(32, 16, 90)
+    segments = [Segment(2 * k, 2 * k + 2, 1.0, 0.0) for k in range(10)] + [Segment(20, 21, 1.0, 0.0)]
+    episodes = [Episode(video, camera, track, seg, "test") for seg in segments]
+    summary = write_dataset(episodes, tmp_path / "ds", "local/test", width=32, step=1)
+    assert summary["episodes"] == 10 and summary["skipped_short"] == 1 and summary["frames"] == 20
+    assert LeRobotDataset("local/test", root=tmp_path / "ds").num_episodes == 10

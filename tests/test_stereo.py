@@ -173,14 +173,10 @@ def test_calibration_json(tmp_path):
         StereoRig.from_json(tmp_path / "swapped.json")
 
 
-def test_export_writes_both_views_calibration_stats_and_preview(tmp_path):
+def small_pair(tmp_path, n=24):
+    """A 30 fps side-by-side clip of n frames with one hand, its rig and its stereo labels."""
     av = pytest.importorskip("av")
-    pytest.importorskip("lerobot")
-    from ego2lerobot.segments import Segment
-    from ego2lerobot.stereo_export import Imu, StereoEpisode, write_stereo_dataset
-    from ego2lerobot.stereo_video import StereoVideo
-
-    fps, n, w, h = 30, 24, 192, 128
+    fps, w, h = 30, 192, 128
     lens = Lens(150, 150, 96, 64)
     rig = StereoRig(w, h, lens, lens, np.eye(3), (-0.06, 0, 0))
     with av.open(str(tmp_path / "pair.mp4"), "w") as out:  # one side-by-side file: left camera in the left half
@@ -195,6 +191,17 @@ def test_export_writes_both_views_calibration_stats_and_preview(tmp_path):
     truth = np.stack([hand_at([0.02 * np.sin(i / 5), 0.1, 0.45]) for i in range(n)])
     frames = [views(truth[i], None, rig=rig) for i in range(n)]
     lab = label_stereo(rig, [tuple(np.stack([f[v][k] for f in frames]) for k in range(3)) for v in (0, 1)], fps)
+    return rig, lab
+
+
+def test_export_writes_both_views_calibration_stats_and_preview(tmp_path):
+    pytest.importorskip("lerobot")
+    from ego2lerobot.segments import Segment
+    from ego2lerobot.stereo_export import Imu, StereoEpisode, write_stereo_dataset
+    from ego2lerobot.stereo_video import StereoVideo
+
+    n = 24
+    rig, lab = small_pair(tmp_path, n)
     t = np.arange(0, 1, 0.01)
     np.savetxt(tmp_path / "imu.csv", np.column_stack([t, np.ones_like(t)]), delimiter=",", header="t,gz", comments="")
     episode = StereoEpisode(StereoVideo(tmp_path / "pair.mp4"), rig, lab, Segment(0, n, 1.0, 0.0), "test", Imu(tmp_path / "imu.csv"))
@@ -209,6 +216,34 @@ def test_export_writes_both_views_calibration_stats_and_preview(tmp_path):
     info = json.loads((meta / "info.json").read_text())["features"]
     assert {"observation.images.left", "observation.images.right", "observation.extrinsics", "observation.imu"} <= set(info)
     assert (meta / "imu" / "episode_000000.csv").exists() and (tmp_path / "prev" / "episode_000000.mp4").exists()
+
+
+def test_imu_of_an_episode_stays_inside_it_and_keeps_full_precision(tmp_path):
+    """The first stored frame averages only samples from the episode's own time, and the IMU file keeps the sample
+    spacing of a long recording (six significant digits turned 1000.005 s into 1000 s)."""
+    pytest.importorskip("lerobot")
+    import pyarrow.parquet as pq
+
+    from ego2lerobot.segments import Segment
+    from ego2lerobot.stereo_export import Imu, StereoEpisode, write_stereo_dataset
+    from ego2lerobot.stereo_video import StereoVideo
+
+    rig, lab = small_pair(tmp_path, 24)
+    t = np.arange(0, 1, 0.005)
+    np.savetxt(tmp_path / "imu.csv", np.column_stack([t, t]), delimiter=",", header="t,gz", comments="")
+    episode = StereoEpisode(StereoVideo(tmp_path / "pair.mp4"), rig, lab, Segment(6, 24, 1.0, 0.0), "test",
+                            Imu(tmp_path / "imu.csv"))
+    write_stereo_dataset([episode], tmp_path / "ds", "local/test", width=96, step=2)
+    data = pq.read_table(next((tmp_path / "ds" / "data").rglob("*.parquet"))).to_pydict()
+    first = np.ravel(data["observation.imu"][0])  # one IMU column: stored as a plain value, as LeRobot reads shape (1,)
+    window = (t >= 6 / 30) & (t < 7 / 30)  # from the episode's first frame (0.2 s) to half a stored frame later
+    np.testing.assert_allclose(first[0], t[window].mean(), atol=1e-6)  # nothing from before the episode
+
+    imu = Imu(tmp_path / "imu.csv")
+    imu.t = imu.t + 1000.0
+    imu.write(tmp_path / "long.csv", 1000.0, 1000.1)
+    back = np.loadtxt(tmp_path / "long.csv", delimiter=",", skiprows=1)
+    np.testing.assert_array_equal(back[:, 0], imu.t[:20])
 
 
 def test_imu_means_per_frame(tmp_path):
