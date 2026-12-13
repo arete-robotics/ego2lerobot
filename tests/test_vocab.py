@@ -291,6 +291,7 @@ def test_run_with_a_vocab_file_stores_type_and_list(tmp_path, clip, monkeypatch)
     assert len(info) == 1 and info[0]["task"] == "take a flat blank from the stack"
     assert info[0]["step_type"] == 4 and info[0]["verified"] is True
     assert vocab["source"] == "file" and vocab["types"] == TYPES and vocab["episodes_per_type"]["4"] == 1
+    assert vocab["active"] and vocab["episodes_without_type"] == 0
     assert vocab["types"][info[0]["step_type"] - 1] == info[0]["task"]
     assert run["settings"]["step_vocab"] == "types.txt" and str(tmp_path) not in json.dumps(run)
     assert "caption" not in [c[0] for c in backend.calls]  # agreeing picks: no free caption asked
@@ -327,6 +328,8 @@ def test_run_with_auto_vocab_saves_an_editable_list_next_to_the_dataset(tmp_path
     assert vocab["source"] == "auto" and vocab["types"] == [] and vocab["proposed"][0]["dropped"] == "supported by 1 caption"
     assert [e["task"] for e in info] == ["fold the towel"] * 2 and all(e["verified"] for e in info)
     assert all("step_type" not in e for e in info)
+    assert vocab["active"] is False and "passed the checks" in vocab["fallback_reason"]  # said, not claimed as a list
+    assert vocab["episodes_per_type"] == {"0": 0} and vocab["episodes_without_type"] == 2
     saved = out.with_name("ds_step_vocab.txt")
     assert saved.exists() and load_vocab(saved) == [] and run["settings"]["step_vocab"] == "auto"
 

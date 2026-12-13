@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .lerobot_io import lerobot_schema
 from .robot import MENAGERIE_COMMIT, ROBOTS, SIDES, TOOL_NAMES, Arm, quality, retarget_episode
 
 REPO_ID = "local/ego2lerobot"
@@ -40,13 +41,6 @@ def link_or_copy(src: Path, dst: Path) -> None:
         os.link(src, dst)
     except OSError:
         shutil.copy2(src, dst)
-
-
-def lerobot_schema(features: dict):
-    """The Arrow schema LeRobot reads data files with (a feature of shape [1] is a plain value, not a list of one),
-    with the Hugging Face features in its metadata."""
-    from lerobot.datasets.feature_utils import get_hf_features_from_features
-    return get_hf_features_from_features({k: {**v, "shape": tuple(v["shape"])} for k, v in features.items()}).arrow_schema
 
 
 def column(x: np.ndarray):
@@ -129,7 +123,7 @@ def _convert(src: Path, out: Path, robot: str, hands: str, pitch: float, orienta
     for c, n in dims.items():
         feats[c] = {"dtype": "float32", "shape": [len(n)], "names": n}
     new_feats = {c: {**feats[c], "shape": tuple(feats[c]["shape"])} for c in new_cols}
-    schema = lerobot_schema({k: v for k, v in feats.items() if v["dtype"] != "video"})
+    schema = lerobot_schema(feats)
     clear_output(out)
     (out / "meta").mkdir(parents=True)
 

@@ -274,9 +274,23 @@ def build_vocab(captioner, firsts: list[dict], lo: int = MIN_TYPES, hi: int = MA
     left out), grouped by the model (text only) and checked by filter_types. "types" is empty when nothing passes."""
     captions = [c for c in firsts if c and c.get("task") and c["task"] != "idle"]
     if len(captions) < 2:
-        return {"types": [], "proposed": [], "reply": "", "captions": [c.get("task", "") for c in captions]}
+        return {"types": [], "proposed": [], "reply": "", "captions": [c.get("task", "") for c in captions],
+                "fallback_reason": f"{len(captions)} step caption{'s' if len(captions) != 1 else ''}: too few to group"}
     listing = "\n".join(f"{k}. {c['task']}" for k, c in enumerate(captions, 1))
     text = captioner.reply([], VOCAB_PROMPT.format(n=len(captions), captions=listing, lo=lo, hi=hi),
                            max_tokens=VOCAB_TOKENS)
     types, report = filter_types(parse_types(text), captions, hi)
-    return {"types": types, "proposed": report, "reply": text, "captions": [c["task"] for c in captions]}
+    built = {"types": types, "proposed": report, "reply": text, "captions": [c["task"] for c in captions]}
+    if not types:
+        built["fallback_reason"] = "no proposed step type passed the checks (see `proposed`)"
+    return built
+
+
+def episodes_per_type(episodes: list[dict], n_types: int) -> dict:
+    """meta/step_vocab.json counts: delivered episodes per step type ("0" is other). Episodes without a step type
+    (free captions, or renamed by a reviewer to a name outside the list) are not counted here."""
+    counts = {str(k): 0 for k in range(n_types + 1)}
+    for e in episodes:
+        if e.get("step_type") is not None:
+            counts[str(e["step_type"])] += 1
+    return counts

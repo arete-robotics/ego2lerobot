@@ -293,17 +293,22 @@ def auto_vocab(captioner, firsts: list, out: Path):
 
 
 def write_step_vocab(dataset: Path, vocab: dict) -> None:
-    """meta/step_vocab.json: the list of step types and how many delivered episodes have each."""
-    counts = [0] * (len(vocab["types"]) + 1)
-    for ep in json.loads((dataset / "meta" / "episodes_info.json").read_text()):
-        counts[ep.get("step_type") or 0] += 1
-    about = ("Closed list of step types. In meta/episodes_info.json, step_type is the 1-based number of an "
-             "episode's type in `types` (its task is that type's text), or 0 when neither of the model's two picks "
-             "chose a listed type (its task is \"other\"). verified is true when both picks chose the same type. "
-             "No task is free text.")
+    """meta/step_vocab.json: the list of step types, whether it was used, and how many delivered episodes have each."""
+    from .vocab import episodes_per_type
+    episodes = json.loads((dataset / "meta" / "episodes_info.json").read_text())
+    active = bool(vocab["types"])
+    if active:
+        about = ("Closed list of step types. In meta/episodes_info.json, step_type is the 1-based number of an "
+                 "episode's type in `types` (its task is that type's text), or 0 when neither of the model's two picks "
+                 "chose a listed type (its task is \"other\"). verified is true when both picks chose the same type. "
+                 "No task is free text, unless a reviewer renamed it with `ego2lerobot relabel` (then it has no "
+                 "step_type and is counted in episodes_without_type).")
+    else:
+        about = ("--step-vocab auto built no list (see fallback_reason), so the steps kept their free captions and "
+                 "have no step_type.")
     (dataset / "meta" / "step_vocab.json").write_text(json.dumps(
-        {"about": about, **vocab, "episodes_per_type": {"0": counts[0], **{str(k): c for k, c in enumerate(counts[1:], 1)}}},
-        indent=1, ensure_ascii=False))
+        {"about": about, "active": active, **vocab, "episodes_per_type": episodes_per_type(episodes, len(vocab["types"])),
+         "episodes_without_type": sum(e.get("step_type") is None for e in episodes)}, indent=1, ensure_ascii=False))
 
 
 def write_grasp_events(dataset: Path, grasp: dict) -> None:

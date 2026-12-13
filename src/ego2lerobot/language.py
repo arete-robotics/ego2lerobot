@@ -55,12 +55,13 @@ def write_language(dataset: str | Path) -> dict:
     import pyarrow as pa
     import pyarrow.parquet as pq
     from lerobot.datasets.language import language_feature_info
-    try:
-        from lerobot.datasets.io_utils import write_table_one_row_group_per_episode as write_table
-    except ImportError:
-        write_table = pq.write_table
+
+    from .lerobot_io import write_data
 
     dataset = Path(dataset)
+    info_path = dataset / "meta" / "info.json"
+    info = json.loads(info_path.read_text())
+    info["features"].update(language_feature_info())
     episodes = json.loads((dataset / "meta" / "episodes_info.json").read_text())
     texts = {e["episode_index"]: e["task"] for e in episodes if "cuts" in e and e.get("task")}  # sub-steps only
     persistent_type, events_type = _types()
@@ -75,10 +76,7 @@ def write_language(dataset: str | Path) -> dict:
         rows = {e: [subtask_row(texts[e], start[e])] if e in texts else [] for e in start}
         table = table.append_column(PERSISTENT, pa.array([rows[e] for e in eps], type=persistent_type))
         table = table.append_column(EVENTS, pa.array([[] for _ in eps], type=events_type))
-        write_table(table, path)
-    info_path = dataset / "meta" / "info.json"
-    info = json.loads(info_path.read_text())
-    info["features"].update(language_feature_info())
+        write_data(table, path, info["features"])
     info_path.write_text(json.dumps(info, indent=4))
     return {"episodes_with_subtask": len(texts), "files": len(files)}
 
