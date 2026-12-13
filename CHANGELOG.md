@@ -69,7 +69,7 @@ The first release on PyPI. It covers everything since 0.1.0. Commit ids are in b
 ### Changed
 
 - Needs Python 3.12 or newer and LeRobot 0.7 or newer. On Python 3.11, pip picked LeRobot 0.4.4, and `run` hung while
-  writing the video. (61339ba)
+  writing the video. (61339ba) The `robot` extra needs MuJoCo 3.3 or newer: `robot --render` fails on 3.2. (2f53d69)
 - `run` cuts at action boundaries by default. `--segment fixed` reproduces datasets made with 0.1.0. (19a8c28)
 - Datasets have the two language columns by default. Loading them needs a LeRobot version that knows them (we tested
   0.7); `--no-language-columns` leaves them out. (fedbe49)
