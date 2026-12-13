@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .camera import Camera
+from .frames import frame_slots, sample_slots
 from .hands import BONES, JOINTS, SIDES, HandTrack, frame_labels
 from .segments import Segment
 
@@ -57,19 +58,18 @@ def draw_hands(image: Image.Image, kp2d: np.ndarray, valid: np.ndarray, min_scor
     return image
 
 
-def frames_between(video: Path, start: int, end: int, fps: float, width: int, height: int):
-    """Yield (frame index, RGB array) for frames start ≤ i < end."""
+def frames_between(video: Path, start: int, end: int, fps: float, width: int, height: int, fill: bool = True):
+    """Yield (frame index, RGB array) for frames start ≤ i < end, numbered as hand detection numbers them
+    (frames.frame_slots)."""
     container = av.open(str(video))
     stream = container.streams.video[0]
     stream.thread_type = "AUTO"
     origin = float(stream.start_time * stream.time_base) if stream.start_time is not None else 0.0
     container.seek(int(max(0.0, origin + start / fps - 1.0) / stream.time_base), stream=stream)
-    for frame in container.decode(stream):
-        i = round((float(frame.pts * stream.time_base) - origin) * fps)
+    for i, frame in frame_slots(container.decode(stream), stream, fps, first=start, fill=fill):
         if i >= end:
             break
-        if i >= start:
-            yield i, frame.to_ndarray(format="rgb24", width=width, height=height)
+        yield i, frame.to_ndarray(format="rgb24", width=width, height=height)
     container.close()
 
 
@@ -87,18 +87,23 @@ def remove_empty_dirs(root: Path) -> None:
 
 def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width: int = 640, step: int = 2,
                   preview_dir: str | Path | None = None, previews: int = 12, blur_faces: bool = False) -> dict:
-    """Write `episodes` to a fresh LeRobot dataset at `out`, keeping every `step`-th frame. With `blur_faces`,
-    faces are blurred in the delivered and preview frames (labels come from the original video)."""
+    """Write `episodes` to a fresh LeRobot dataset at `out` (an existing dataset there is replaced), at the source
+    frame rate divided by `step`, rounded to whole frames per second; frames are picked by time (frames.sample_slots).
+    With `blur_faces`, faces are blurred in the delivered and preview frames (labels come from the original video).
+    Episodes with fewer than two frames are left out (LeRobot 0.7.1 can fail to write their statistics)."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from .outdir import clear_output
 
     if not episodes:
         raise ValueError("no episodes to write")
     first = episodes[0]
     height = round(width * first.track.height / first.track.width / 2) * 2
     fps = round(first.track.fps / step)
+    if fps < 1:
+        raise ValueError(f"{first.track.fps:g} fps with step {step} leaves less than one frame per second")
     out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
+    clear_output(out)
     dataset = LeRobotDataset.create(repo_id=repo_id, fps=fps, features=features(width, height), root=out,
                                     robot_type="human_hands", use_videos=True)
     every = max(1, len(episodes) // max(1, previews)) if preview_dir else 0
@@ -106,7 +111,7 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
     if blur_faces:
         from .privacy import FaceBlurrer
         blurrer = FaceBlurrer(width, height)
-    meta = []
+    meta, short = [], 0
     for n, ep in enumerate(episodes):
         if round(ep.track.fps / step) != fps or round(width * ep.track.height / ep.track.width / 2) * 2 != height:
             print(f"skipping {ep.video.name}: frame rate or aspect ratio differs from the first episode")
@@ -119,8 +124,9 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
             from .stereo_video import h264_stream  # OpenH264 (BSD) when available rather than x264 (GPL)
             container = av.open(str(Path(preview_dir) / f"episode_{len(meta):06d}.mp4"), "w")
             writer = (container, h264_stream(container, fps, width, height))
+        wanted = Counter(sample_slots(ep.segment.start, ep.segment.end, ep.track.fps, fps))
         frames = [(i, image) for i, image in frames_between(ep.video, ep.segment.start, ep.segment.end, ep.track.fps,
-                                                            width, height) if not (i - ep.segment.start) % step]
+                                                            width, height) for _ in range(wanted[i])]
         labels = [frame_labels(ep.track, i, ep.camera, width, height) for i, _ in frames]
         privacy = None
         if blurrer:
@@ -142,7 +148,9 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
             for packet in writer[1].encode():
                 writer[0].mux(packet)
             writer[0].close()
-        if not rows:
+        if len(rows) < 2:
+            short += 1
+            print(f"skipping {ep.video.name} frames {ep.segment.start}-{ep.segment.end}: fewer than two frames to store")
             continue
         for m, row in enumerate(rows):
             row["action"] = rows[min(m + 1, len(rows) - 1)]["observation.hands.ee"]
@@ -159,6 +167,8 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
     (out / "meta" / "episodes_info.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     summary = {"episodes": len(meta), "frames": sum(m["frames"] for m in meta), "fps": fps,
                "minutes": round(sum(m["frames"] for m in meta) / fps / 60, 1)}
+    if short:
+        summary["skipped_short"] = short
     if blurrer:
         summary["faces_blurred_frames"] = sum(m["privacy"]["frames_blurred"] for m in meta if "privacy" in m)
     print(json.dumps(summary))

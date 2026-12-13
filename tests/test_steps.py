@@ -1,5 +1,6 @@
 """Sub-steps: grasp events, boundary candidates, action segmentation, step captions with verification, and `run`."""
 import json
+import re
 from pathlib import Path
 
 import av
@@ -216,7 +217,8 @@ def test_run_writes_portable_paths_grasp_events_and_no_empty_image_folder(tmp_pa
     assert str(tmp_path) not in run_text and "/Users/" not in run_text
     run = json.loads(run_text)
     entry = run["videos"][0]
-    assert entry["path"] == "clip.mp4" and entry["track"] == "clip.hands.npz"  # source/ is two levels up: name only
+    assert entry["path"] == "clip.mp4"  # source/ is two levels up: name only
+    assert re.fullmatch(r"clip\.[0-9a-f]{10}\.hands\.npz", entry["track"]) and (cache / entry["track"]).exists()
     assert run["settings"]["segment"] == segment and run["settings"]["min_seconds"] == (2.0 if segment == "action" else 3.0)
     grasp = json.loads((out / "meta" / "grasp_events.json").read_text())
     assert grasp["videos"]["clip.mp4"]["left"] == [{"frame": 45, "t": 1.5, "event": "grasp"}]

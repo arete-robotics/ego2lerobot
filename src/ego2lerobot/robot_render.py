@@ -43,18 +43,31 @@ def scene(robot: str, sides: list[str], spacing: float, root: Path = MENAGERIE_P
         return world.compile()
 
 
-def render_episode(src: str | Path, robot_ds: str | Path, episode: int, out: str | Path, size: int = 360,
+def episode_meta(dataset: Path, episode: int) -> dict:
+    """The row of meta/episodes for `episode`, from whichever file of meta/episodes holds it."""
+    import pyarrow.parquet as pq
+
+    for f in sorted((dataset / "meta" / "episodes").rglob("*.parquet")):
+        rows = pq.read_table(f, filters=[("episode_index", "==", episode)]).to_pylist()
+        if rows:
+            return rows[0]
+    raise SystemExit(f"{dataset}: no episode {episode}")
+
+
+def render_episode(robot_ds: str | Path, episode: int, out: str | Path, size: int = 360,
                    seconds: float | None = None) -> Path:
-    """Write `out` (mp4): the ego video of `episode` from dataset `src` beside the arms of `robot_ds` replaying it."""
+    """Write `out` (mp4): the ego video of `episode` of the robot dataset `robot_ds` (written by
+    robot_dataset.convert, which links the videos) beside its arms replaying it."""
     import av
     import mujoco
     import pyarrow.parquet as pq
 
-    src, robot_ds, out = Path(src), Path(robot_ds), Path(out)
+    robot_ds, out = Path(robot_ds), Path(out)
     info = json.loads((robot_ds / "meta" / "info.json").read_text())
     meta = json.loads((robot_ds / "meta" / "robot.json").read_text())
     robot, sides, fps = meta["summary"]["robot"], meta["summary"]["hands"], float(info["fps"])
     spec = ROBOTS[robot]
+    ep = episode_meta(robot_ds, episode)
 
     rows = []
     for f in sorted((robot_ds / "data").rglob("*.parquet")):
@@ -64,14 +77,12 @@ def render_episode(src: str | Path, robot_ds: str | Path, episode: int, out: str
     t = pa.concat_tables(rows).sort_by("frame_index")
     state = np.stack(t["observation.state"].to_numpy(zero_copy_only=False))
     tool = np.stack(t["observation.robot.tool"].to_numpy(zero_copy_only=False))
-    valid = np.stack(t["observation.robot.valid"].to_numpy(zero_copy_only=False))
+    valid = np.asarray(t["observation.robot.valid"].to_pylist(), np.float32).reshape(len(t), len(sides))
     n = len(state) if seconds is None else min(len(state), int(seconds * fps))
 
-    eps = pq.read_table(next((src / "meta" / "episodes").rglob("*.parquet"))).to_pylist()
-    ep = next(e for e in eps if e["episode_index"] == episode)
     key = "observation.images.ego"
-    video = src / info["video_path"].format(video_key=key, chunk_index=ep[f"videos/{key}/chunk_index"],
-                                            file_index=ep[f"videos/{key}/file_index"])
+    video = robot_ds / info["video_path"].format(video_key=key, chunk_index=ep[f"videos/{key}/chunk_index"],
+                                                 file_index=ep[f"videos/{key}/file_index"])
     t0 = ep[f"videos/{key}/from_timestamp"]
 
     model = scene(robot, sides, meta.get("base_spacing", 0.6))

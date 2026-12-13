@@ -9,6 +9,7 @@ import av
 import numpy as np
 
 from .camera import Camera
+from .frames import frame_slots
 
 SIDES = ("left", "right")
 JOINTS = ("wrist", "thumb_cmc", "thumb_mcp", "thumb_ip", "thumb_tip", "index_mcp", "index_pip", "index_dip", "index_tip",
@@ -86,8 +87,9 @@ def detect(video: str | Path, min_confidence: float = 0.4, progress: bool = True
     if view is not None:
         dw, dh = view.size
     kp, world, score = [], [], []
+    counts = {}
     with vision.HandLandmarker.create_from_options(options) as landmarker:
-        for n, frame in enumerate(container.decode(stream)):
+        for n, frame in frame_slots(container.decode(stream), stream, fps, counts=counts):  # n: frames.py
             image = frame.to_ndarray(format="rgb24", width=dw, height=dh)
             if view is not None:
                 image = view.image(image)
@@ -116,6 +118,9 @@ def detect(video: str | Path, min_confidence: float = 0.4, progress: bool = True
     container.close()
     if not kp:
         raise ValueError(f"{video}: no video frames could be decoded")
+    if counts.get("repeated") or counts.get("dropped"):
+        print(f"{Path(video).name}: variable frame timing; {counts['repeated']} frames shown twice and "
+              f"{counts['dropped']} left out to keep a constant {fps:g} fps (frames.py)", flush=True)
     return HandTrack(np.array(kp), np.array(world), np.array(score), fps, width, height)
 
 

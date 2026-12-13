@@ -52,15 +52,17 @@ class StereoVideo:
         return width, round(width * self.height / self.width / 2) * 2
 
     def frames(self, start: int = 0, end: int | None = None, width: int | None = None):
-        """Yield (frame index, left RGB, right RGB) for start ≤ i < end, each view `width` wide."""
+        """Yield (frame index, left RGB, right RGB) for start ≤ i < end, each view `width` wide. Frames are numbered by
+        time (frames.frame_slots); with two files, a moment that one of them lacks is left out rather than paired with
+        a neighbouring frame of the other."""
         width, height = self.size(width)
         end = 10**9 if end is None else end
         if self.right is None:
             for i, image in frames_between(self.left, start, end, self.fps, 2 * width, height):
                 yield i, image[:, :width], image[:, width:]
             return
-        gl = frames_between(self.left, start, end, self.fps, width, height)
-        gr = frames_between(self.right, start, end, self.fps, width, height)
+        gl = frames_between(self.left, start, end, self.fps, width, height, fill=False)
+        gr = frames_between(self.right, start, end, self.fps, width, height, fill=False)
         a, b = next(gl, None), next(gr, None)
         while a is not None and b is not None:
             if a[0] == b[0]:
@@ -185,7 +187,8 @@ def caption_video(video: StereoVideo, cache: Path, width: int = 640) -> Path:
     """A video of the left view for the captioner: the left file itself, or a small copy cut from a side-by-side file."""
     if video.right is not None:
         return video.left
-    path = cache / f"{video.name}.left.mp4"
+    from .cachekey import fingerprint
+    path = cache / f"{video.name}.{fingerprint(video.left)}.left.mp4"
     if not path.exists():
         w, h = video.size(width)
         with av.open(str(path), "w") as out:

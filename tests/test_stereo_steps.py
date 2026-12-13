@@ -5,6 +5,7 @@ projected into a calibrated pair with lens distortion, a small rotation between 
 triangulated by label_stereo, as real detections would be.
 """
 import json
+import re
 
 import numpy as np
 import pytest
@@ -246,7 +247,8 @@ def test_stereo_run_exports_steps_grasp_events_and_run_log(stereo_run, truth):
         assert all(abs(a - b) <= EVENT_TOLERANCE_S for (a, _), (b, _) in zip(got, true_events(truth, side)))
     run = json.loads((out / "meta" / "run.json").read_text())
     assert run["settings"]["stereo"] and run["settings"]["segment"] == "action" and run["settings"]["min_seconds"] == 2.0
-    assert run["videos"][0]["track"] == "pair.stereo.npz" and len(run["videos"][0]["steps"]) == 5
+    assert re.fullmatch(r"pair\.[0-9a-f]{10}\.stereo\.npz", run["videos"][0]["track"])
+    assert len(run["videos"][0]["steps"]) == 5
     assert run["videos"][0]["path"] == "../pair.mp4" and str(out.parent) not in (out / "meta" / "run.json").read_text()
     assert report["overall"]["episodes"] == 5
 

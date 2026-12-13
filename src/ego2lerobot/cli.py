@@ -18,6 +18,7 @@ from pathlib import Path
 
 import av
 
+from .cachekey import fingerprint, legacy_fits
 from .camera import Camera
 from .export import Episode, write_dataset
 from .hands import HandTrack, consistent_sides, detect
@@ -43,14 +44,26 @@ def camera_for(video: Path, args) -> Camera:
     return Camera.from_fov(width, height, args.hfov)
 
 
+def video_fps(video: Path) -> float:
+    with av.open(str(video)) as c:
+        return float(c.streams.video[0].average_rate)
+
+
 def track_path(video: Path, cache: Path, view=None) -> Path:
-    return cache / f"{video.stem}{'.' + view.tag if view else ''}.hands.npz"
+    """The cache file of `video`'s hand detections, named after its content (cachekey.py)."""
+    return cache / f"{video.stem}.{fingerprint(video)}{'.' + view.tag if view else ''}.hands.npz"
 
 
 def cached_track(video: Path, cache: Path, view=None) -> HandTrack:
     path = track_path(video, cache, view)
     if path.exists():
         return HandTrack.load(path)
+    legacy = cache / f"{video.stem}{'.' + view.tag if view else ''}.hands.npz"  # named by version 0.1
+    if legacy.exists():
+        track = HandTrack.load(legacy)
+        if legacy_fits(video, len(track.score), track.width, track.height, track.fps):
+            track.save(path)
+            return track
     track = detect(video, view=view)
     track.save(path)
     print(json.dumps({"video": video.name, **track.summary()}), flush=True)
@@ -103,8 +116,24 @@ def action_steps(video: Path, track: HandTrack, events: dict, captioner, args, m
     return list(zip(steps, firsts))
 
 
+def check_inputs(args, videos: list[Path], cache: Path, files=()) -> None:
+    """Everything `run` and `stereo` can check before they start: option values, the output folder, frame rates and
+    file names (episodes, grasp events and the QC report refer to a video by its name)."""
+    from .outdir import check_output, check_rate, check_settings
+    check_settings(args)
+    names = [v.name for v in videos]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise SystemExit(f"two input videos share the name {twice[0]}; rename one, the dataset refers to videos by name")
+    step_vocab = Path(args.step_vocab) if args.step_vocab not in (None, "auto") else None
+    check_output(args.out, [*videos, *files, step_vocab, cache], args.overwrite)
+    for video in videos:
+        check_rate(video.name, video_fps(video), args.step)
+
+
 def run(args) -> None:
     cache = args.cache or args.out.with_name(args.out.name + "_cache")
+    check_inputs(args, args.videos, cache, [args.intrinsics])
     cache.mkdir(parents=True, exist_ok=True)
     action = args.segment == "action"
     min_seconds = args.min_seconds if args.min_seconds is not None else (2.0 if action else 3.0)
@@ -127,7 +156,7 @@ def run(args) -> None:
             track, sides = consistent_sides(track)
         events = grasp_events(track)
         entry = {"name": video.name, "path": portable(video, args.out), "track": track_path(video, cache, view).name,
-                 "camera": asdict(camera)}
+                 "fps": round(track.fps, 3), "camera": asdict(camera)}
         if sides:
             entry["sides"] = sides
         side = video.with_suffix(".source.json")  # written by `ego2lerobot prepare`
@@ -168,8 +197,8 @@ def run(args) -> None:
             info["grasp_events"] = events_between(events, seg.start, seg.end, track.fps)
             episodes.append(Episode(video, camera, track, seg, task.strip(), info))
         print(f"{video.name}: {len(items)} {'steps' if action else 'episodes'}", flush=True)
-    write_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview,
-                  blur_faces=args.blur_faces)
+    written = write_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview,
+                            blur_faces=args.blur_faces)
     language = language_columns(args)
     write_grasp_events(args.out, grasp)
     from .qc import write_report, write_run_log
@@ -177,7 +206,7 @@ def run(args) -> None:
                 "min_coverage": args.min_coverage, "per_video": args.per_video, "step": args.step, "width": args.width,
                 "blur_faces": args.blur_faces,
                 "rectify": args.rectify, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
-                "consistent_sides": not args.raw_handedness, "language_columns": language}
+                "consistent_sides": not args.raw_handedness, "language_columns": language, "output_fps": written["fps"]}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
         write_step_vocab(args.out, vocab)
@@ -289,6 +318,26 @@ def write_grasp_events(dataset: Path, grasp: dict) -> None:
                                         "max_gap_s": signals.MAX_GAP_S}, "videos": grasp}, indent=1))
 
 
+def robot(args) -> None:
+    """`ego2lerobot robot`: episode numbers are checked first, then the conversion, then the replays. Episode numbers
+    in --episodes and --render are those of the source dataset."""
+    from .robot_dataset import convert
+    total = json.loads((args.dataset / "meta" / "info.json").read_text())["total_episodes"]
+    wrong = [e for e in args.episodes or [] if not 0 <= e < total]
+    if wrong:
+        raise SystemExit(f"--episodes: {args.dataset} has episodes 0 to {total - 1}, not {', '.join(map(str, wrong))}")
+    chosen = sorted(set(args.episodes)) if args.episodes else list(range(total))
+    wrong = [e for e in args.render or [] if e not in chosen]
+    if wrong:
+        raise SystemExit(f"--render: episode {', '.join(map(str, wrong))} is not among "
+                         + ("--episodes" if args.episodes else f"the episodes of {args.dataset} (0 to {total - 1})"))
+    convert(args.dataset, args.out, args.robot, args.hands, args.pitch, args.orientation, args.episodes, args.overwrite)
+    if args.render:
+        from .robot_render import render_episode
+        for e in args.render:
+            print(render_episode(args.out, chosen.index(e), args.out.parent / f"{args.out.name}_replay" / f"{e}.mp4"))
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="ego2lerobot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -296,6 +345,7 @@ def main(argv=None) -> None:
     r = sub.add_parser("run", help="videos → LeRobot dataset")
     r.add_argument("videos", nargs="+", type=Path)
     r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--overwrite", action="store_true", help="replace the dataset already at --out")
     r.add_argument("--repo-id", default="local/ego2lerobot")
     cam = r.add_mutually_exclusive_group()
     cam.add_argument("--intrinsics", type=Path, help="JSON with fx fy cx cy (and model fisheye + k1–k4)")
@@ -328,7 +378,9 @@ def main(argv=None) -> None:
     r.add_argument("--min-coverage", type=float, default=0.7, help="share of frames that must show a hand")
     r.add_argument("--per-video", type=int, default=0, help="keep at most N episodes per video, spread out (0 = all)")
     r.add_argument("--width", type=int, default=640)
-    r.add_argument("--step", type=int, default=2, help="keep every Nth frame (2: 30 → 15 fps)")
+    r.add_argument("--step", type=int, default=2,
+                   help="divide the frame rate by N, rounded to whole frames per second (2: 30 → 15 fps, 25 → 12 fps; "
+                        "frames are picked by time, so motion keeps its speed)")
     r.add_argument("--preview", type=Path, help="folder for preview videos with the hand skeleton drawn")
     r.add_argument("--blur-faces", action="store_true",
                    help="blur faces (YuNet, MIT) in the delivered and preview frames; labels come from the original video")
@@ -371,7 +423,9 @@ def main(argv=None) -> None:
                    help="topdown: the gripper points down and turns with the hand; hand: it copies the hand's whole "
                         "orientation (monocular hand depth makes this noisy)")
     b.add_argument("--pitch", type=float, default=45.0, help="how far the head camera looks down, degrees")
-    b.add_argument("--episodes", type=int, nargs="+", help="only these episodes (a quick look; no videos copied)")
+    b.add_argument("--overwrite", action="store_true", help="replace the dataset already at --out")
+    b.add_argument("--episodes", type=int, nargs="+",
+                   help="only these episodes (a quick look): OUT is a dataset of just those, numbered from 0")
     b.add_argument("--render", type=int, nargs="+", metavar="EPISODE",
                    help="also write OUT_replay/EPISODE.mp4: the ego video beside the arms replaying it")
 
@@ -383,13 +437,7 @@ def main(argv=None) -> None:
     if args.cmd == "relabel":
         return relabel_cli.run(args)
     if args.cmd == "robot":
-        from .robot_dataset import convert
-        convert(args.dataset, args.out, args.robot, args.hands, args.pitch, args.orientation, args.episodes)
-        if args.render:
-            from .robot_render import render_episode
-            for e in args.render:
-                print(render_episode(args.dataset, args.out, e, args.out.parent / f"{args.out.name}_replay" / f"{e}.mp4"))
-        return
+        return robot(args)
     if args.cmd == "run":
         run(args)
     elif args.cmd == "prepare":

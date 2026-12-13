@@ -36,6 +36,8 @@ import av
 import numpy as np
 from PIL import Image
 
+from .frames import frame_slots
+
 DEFAULT_MODELS = {
     "mlx": "mlx-community/Qwen3-VL-8B-Instruct-4bit",
     "transformers": "Qwen/Qwen3-VL-8B-Instruct",
@@ -54,14 +56,15 @@ If the hands are not doing anything clear, use "task": "idle"."""
 
 
 def keyframes(video: str | Path, start: int, end: int, fps: float, n: int, folder: Path, width: int = 448) -> list[str]:
-    """n frames evenly inside [start, end), saved as JPEGs."""
+    """n frames evenly inside [start, end), saved as JPEGs. Frames are numbered as hand detection numbers them
+    (frames.frame_slots), from the stream's start time."""
     wanted = {int(start + (end - start) * (k + 0.5) / n): k for k in range(n)}
     paths = [""] * n
     container = av.open(str(video))
     stream = container.streams.video[0]
-    container.seek(int(max(0, start / fps - 1) / stream.time_base), stream=stream)
-    for frame in container.decode(stream):
-        i = round(float(frame.pts * stream.time_base) * fps)
+    origin = float(stream.start_time * stream.time_base) if stream.start_time is not None else 0.0
+    container.seek(int(max(0.0, origin + start / fps - 1.0) / stream.time_base), stream=stream)
+    for i, frame in frame_slots(container.decode(stream), stream, fps, first=start):
         if i in wanted:
             k = wanted.pop(i)
             image = frame.to_image()
@@ -357,9 +360,8 @@ class FrameReader:
             self.origin = float(start * self.stream.time_base) if start is not None else 0.0
         if self.frames is None or i <= self.position or i - self.position > 2 * self.fps:
             self.container.seek(int(max(0.0, self.origin + i / self.fps - 1.0) / self.stream.time_base), stream=self.stream)
-            self.frames, self.position = self.container.decode(self.stream), -1
-        for frame in self.frames:
-            j = round((float(frame.pts * self.stream.time_base) - self.origin) * self.fps)
+            self.frames, self.position = frame_slots(self.container.decode(self.stream), self.stream, self.fps), -1
+        for j, frame in self.frames:  # numbered as hand detection numbers them (frames.frame_slots)
             self.position = j
             if j >= i:
                 height = round(frame.height * self.width / frame.width)

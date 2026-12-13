@@ -4,7 +4,7 @@ videos."""
 from __future__ import annotations
 
 import json
-import shutil
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -40,9 +40,12 @@ class Imu:
         return self.values[a:b].mean(0) if b > a else np.zeros(len(self.names))
 
     def write(self, path: Path, t0: float, t1: float) -> None:
+        """The samples with t0 ≤ t < t1, with every number written to full precision (the shortest text that reads
+        back as the same float), so that long recordings keep their sample spacing."""
         a, b = np.searchsorted(self.t, [t0, t1])
-        np.savetxt(path, np.column_stack([self.t[a:b], self.values[a:b]]), delimiter=",", fmt="%.6g",
-                   header=",".join(["t", *self.names]), comments="")
+        lines = [",".join(["t", *self.names])]
+        lines += [",".join(repr(float(v)) for v in (t, *row)) for t, row in zip(self.t[a:b], self.values[a:b])]
+        Path(path).write_text("\n".join(lines) + "\n")
 
 
 @dataclass
@@ -204,16 +207,20 @@ def write_stereo_dataset(episodes: list[StereoEpisode], out: str | Path, repo_id
     to label_stereo) are recorded in triangulation_stats.json for the QC report."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
+    from .frames import sample_slots
+    from .outdir import clear_output
+
     if not episodes:
         raise ValueError("no episodes to write")
     first = episodes[0]
     width, height = first.video.size(width)
     fps = round(first.video.fps / step)
+    if fps < 1:
+        raise ValueError(f"{first.video.fps:g} fps with step {step} leaves less than one frame per second")
     imu_names = first.imu.names if first.imu else []
     with_head = all(ep.head is not None for ep in episodes)
     out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
+    clear_output(out)
     dataset = LeRobotDataset.create(repo_id=repo_id, fps=fps, features=features(width, height, imu_names, with_head), root=out,
                                     robot_type="human_hands", use_videos=True)
     every = max(1, len(episodes) // max(1, previews)) if preview_dir else 0
@@ -231,22 +238,29 @@ def write_stereo_dataset(episodes: list[StereoEpisode], out: str | Path, repo_id
             Path(preview_dir).mkdir(parents=True, exist_ok=True)
             preview = Preview(Path(preview_dir) / f"episode_{len(meta):06d}.mp4", width, height, fps)
         rows, kept = [], []
+        wanted = Counter(sample_slots(ep.segment.start, ep.segment.end, video.fps, fps))
+        t_start, t_end = ep.segment.start / video.fps, ep.segment.end / video.fps
         for i, left, right in video.frames(ep.segment.start, ep.segment.end, width):
-            if (i - ep.segment.start) % step or i >= len(lab.valid):
+            if i >= len(lab.valid):
                 continue
-            row = {"observation.images.left": left, "observation.images.right": right, **constants,
-                   **frame_labels(lab, i, width / lab.width, height / lab.height)}
-            if ep.imu:
-                row["observation.imu"] = ep.imu.mean((i - step / 2) / video.fps, (i + step / 2) / video.fps).astype(np.float32)
-            if with_head:
-                row.update(head_labels(ep.head, lab, i))
-            rows.append(row)
-            kept.append(i)
-            if preview:
-                preview.add(left, right, lab, i, stored, i / video.fps)
+            for _ in range(wanted[i]):
+                row = {"observation.images.left": left, "observation.images.right": right, **constants,
+                       **frame_labels(lab, i, width / lab.width, height / lab.height)}
+                if ep.imu:  # samples within half a stored frame of this one, and inside the episode's IMU file
+                    t = i / video.fps
+                    row["observation.imu"] = ep.imu.mean(max(t - 0.5 / fps, t_start),
+                                                         min(t + 0.5 / fps, t_end)).astype(np.float32)
+                if with_head:
+                    row.update(head_labels(ep.head, lab, i))
+                rows.append(row)
+                kept.append(i)
+                if preview:
+                    preview.add(left, right, lab, i, stored, i / video.fps)
         if preview:
             preview.close()
-        if not rows:
+        if len(rows) < 2:  # LeRobot 0.7.1 can fail to write the statistics of a one-frame episode
+            if rows:
+                print(f"skipping {video.name} frames {ep.segment.start}-{ep.segment.end}: fewer than two frames to store")
             continue
         for m, row in enumerate(rows):
             row["action"] = rows[min(m + 1, len(rows) - 1)]["observation.hands.ee"]

@@ -32,6 +32,7 @@ def add_parser(sub) -> None:
                    help="track the head by stereo visual odometry and add the head pose and the hands in a world frame "
                         "(needs OpenCV). With --imu columns ax ay az, the world's y axis is set along gravity")
     s.add_argument("--out", type=Path, required=True)
+    s.add_argument("--overwrite", action="store_true", help="replace the dataset already at --out")
     s.add_argument("--repo-id", default="local/ego2lerobot-stereo")
     s.add_argument("--rtmpose", action="store_true",
                    help="add RTMPose-m hand keypoints as a second model (needs ego2lerobot[rtmpose]); off by default "
@@ -64,7 +65,8 @@ def add_parser(sub) -> None:
     s.add_argument("--min-coverage", type=float, default=0.7, help="share of frames that must have a labelled hand")
     s.add_argument("--per-video", type=int, default=0, help="keep at most N episodes per clip, spread out (0 = all)")
     s.add_argument("--width", type=int, default=640, help="stored width of each view")
-    s.add_argument("--step", type=int, default=2, help="keep every Nth frame (2: 30 → 15 fps)")
+    s.add_argument("--step", type=int, default=2,
+                   help="divide the frame rate by N, rounded to whole frames per second (2: 30 → 15 fps; see run --step)")
     s.add_argument("--detect-width", type=int, default=960, help="width each view is resized to for MediaPipe")
     s.add_argument("--preview", type=Path, help="folder for side-by-side preview videos")
     s.add_argument("--no-language-columns", action="store_true",
@@ -72,14 +74,41 @@ def add_parser(sub) -> None:
     s.add_argument("--cache", type=Path, help="where detections are kept (default: OUT_cache)")
 
 
+def clip_key(video, detect_width: int = 960) -> str:
+    """Cache name of a stereo clip: its name and the content of both files (cachekey.py), and the detection width
+    when it is not the default."""
+    from .cachekey import fingerprint
+    return f"{video.name}.{fingerprint(video.left, video.right, extra='' if detect_width == 960 else f'w{detect_width}')}"
+
+
+def legacy_tracks(video, cache: Path, detect_width: int):
+    """Detections cached by version 0.1 (named after the clip only), if they fit `video`."""
+    from .cachekey import legacy_fits
+    from .hands import HandTrack
+    paths = [cache / f"{video.name}.{v}.hands.npz" for v in ("left", "right")]
+    if detect_width != 960 or not all(p.exists() for p in paths):
+        return None
+    tracks = [HandTrack.load(p) for p in paths]
+    full = video.width * (1 if video.right else 2)
+    if all(legacy_fits(video.left, len(t.score), full, t.height, t.fps) for t in tracks):
+        return tracks
+    return None
+
+
 def views_for(video, cache: Path, rtmpose: bool, detect_width: int):
     """Per-view fused 2D keypoints, with MediaPipe (and RTMPose) detections cached in `cache`."""
     from .hands import HandTrack
     from .stereo_video import detect_stereo, fuse, rtmpose_views
 
-    paths = [cache / f"{video.name}.{v}.hands.npz" for v in ("left", "right")]
+    key = clip_key(video, detect_width)
+    paths = [cache / f"{key}.{v}.hands.npz" for v in ("left", "right")]
+    legacy = None if all(p.exists() for p in paths) else legacy_tracks(video, cache, detect_width)
     if all(p.exists() for p in paths):
         tracks = [HandTrack.load(p) for p in paths]
+    elif legacy:
+        tracks = legacy
+        for track, path in zip(tracks, paths):
+            track.save(path)
     else:
         tracks = detect_stereo(video, detect_width)
         for track, path in zip(tracks, paths):
@@ -87,7 +116,7 @@ def views_for(video, cache: Path, rtmpose: bool, detect_width: int):
     rtm = None
     if rtmpose:
         import numpy as np
-        path = cache / f"{video.name}.rtmpose.npz"
+        path = cache / f"{key}.rtmpose.npz"
         if path.exists():
             d = np.load(path)
             rtm = [(d["kp_left"], d["conf_left"]), (d["kp_right"], d["conf_right"])]
@@ -97,12 +126,18 @@ def views_for(video, cache: Path, rtmpose: bool, detect_width: int):
     return [fuse(track, rtm[v] if rtm else None) for v, track in enumerate(tracks)]
 
 
-def head_pose_for(video, rig, labels, imu, calib_path: Path, cache: Path):
+def head_path(video, calib_path: Path, cache: Path, detect_width: int = 960) -> Path:
+    """Cache file of a clip's head pose: tied to the clip and to the calibration it was tracked with."""
+    from .cachekey import fingerprint
+    return cache / f"{clip_key(video, detect_width)}.{fingerprint(calib_path)}.head.npz"
+
+
+def head_pose_for(video, rig, labels, imu, calib_path: Path, cache: Path, detect_width: int = 960):
     """The head pose of one clip (cached), levelled with the accelerometer when the IMU has one."""
     import numpy as np
 
     from .odometry import HeadPose, accel_columns, level, track_head
-    path = cache / f"{video.name}.head.npz"
+    path = head_path(video, calib_path, cache, detect_width)
     if path.exists():
         pose = HeadPose.load(path)
     else:
@@ -161,8 +196,8 @@ def action_steps(left_video, labels, track, events: dict, captioner, args, min_s
 
 
 def run(args) -> None:
-    from .cli import (CAPTION_KEYS, auto_vocab, drop_reason, events_between, label_step, language_columns, portable,
-                      vocab_from_file, write_step_vocab)
+    from .cli import (CAPTION_KEYS, auto_vocab, check_inputs, drop_reason, events_between, label_step,
+                      language_columns, portable, vocab_from_file, write_step_vocab)
     from .qc import write_report, write_run_log
     from .segments import find_segments, spread
     from .signals import grasp_events
@@ -181,6 +216,8 @@ def run(args) -> None:
     if args.imu and len(args.imu) != len(clips):
         raise SystemExit(f"--imu needs one file per clip ({len(clips)})")
     cache = args.cache or args.out.with_name(args.out.name + "_cache")
+    check_inputs(args, [left for left, _ in clips], cache, [right for _, right in clips] + list(args.calib)
+                 + list(args.imu or []))
     cache.mkdir(parents=True, exist_ok=True)
     action = args.segment == "action"
     min_seconds = args.min_seconds if args.min_seconds is not None else (2.0 if action else 3.0)
@@ -198,14 +235,15 @@ def run(args) -> None:
         rig = StereoRig.from_json(args.calib[k if len(args.calib) > 1 else 0], video.width, video.height)
         labels = label_stereo(rig, views_for(video, cache, args.rtmpose, args.detect_width), video.fps, checks,
                               fill=not args.no_fill)
-        labels.save(cache / f"{video.name}.stereo.npz")
+        key = clip_key(video, args.detect_width)
+        labels.save(cache / f"{key}.stereo.npz")
         print(json.dumps({"clip": video.name, **summarize([(labels, slice(None), rig)])}), flush=True)
         track = labels.step_track(rig)
         events = grasp_events(track)
         name = video.left.name
         entry = {"name": name, "path": portable(video.left, args.out),
                  "right": portable(video.right, args.out) if video.right else None, "side_by_side": video.right is None,
-                 "track": f"{video.name}.stereo.npz", "checks": checks_dict(checks, rig)}
+                 "track": f"{key}.stereo.npz", "fps": round(video.fps, 3), "checks": checks_dict(checks, rig)}
         left_video = caption_video(video, cache) if captioner else None
         if action:
             items = action_steps(left_video, labels, track, events, captioner, args, min_seconds, entry)
@@ -224,9 +262,10 @@ def run(args) -> None:
         if args.per_video:
             items = spread(items, args.per_video)
         imu = Imu(args.imu[k]) if args.imu else None
-        head = head_pose_for(video, rig, labels, imu, args.calib[k if len(args.calib) > 1 else 0], cache) if args.head_pose else None
+        calib = args.calib[k if len(args.calib) > 1 else 0]
+        head = head_pose_for(video, rig, labels, imu, calib, cache, args.detect_width) if args.head_pose else None
         if head is not None:
-            entry["head"] = f"{video.name}.head.npz"
+            entry["head"] = head_path(video, calib, cache, args.detect_width).name
         for seg, first in items:  # captions and drops as in cli.run, on the left view
             info = {"seconds": round(seg.seconds(video.fps), 2), "hand_coverage": seg.hand_coverage}
             if action:
@@ -248,7 +287,7 @@ def run(args) -> None:
         raise SystemExit("no episode has enough frames with triangulated hands; see the statistics above "
                          "(check the calibration, or lower --min-coverage / --min-seconds)")
     rig = prepared[-1][2]
-    write_stereo_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview, checks=checks)
+    written = write_stereo_dataset(episodes, args.out, args.repo_id, args.width, args.step, args.preview, checks=checks)
     language = language_columns(args)
     write_grasp_events(args.out, grasp)
     settings = {"stereo": True, "segment": args.segment, "min_seconds": min_seconds, "max_seconds": args.max_seconds,
@@ -256,7 +295,7 @@ def run(args) -> None:
                 "width": args.width, "drop_unverified": args.drop_unverified, "merge_agreeing": args.merge_agreeing,
                 "checks": checks_dict(checks, rig), "head_pose": bool(args.head_pose), "shape_fill": not args.no_fill,
                 "calibration": args.calib[0].name if len(args.calib) == 1 else [c.name for c in args.calib],
-                "language_columns": language}
+                "language_columns": language, "output_fps": written["fps"]}
     if vocab:
         settings["step_vocab"] = "auto" if vocab["source"] == "auto" else vocab["file"]
         write_step_vocab(args.out, vocab)
