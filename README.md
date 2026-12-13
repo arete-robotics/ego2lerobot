@@ -9,6 +9,7 @@
 **Stereo sample output:** [arete-robotics/stereo-hands-sample](https://huggingface.co/datasets/arete-robotics/stereo-hands-sample) has 106 steps of household and kitchen work from a calibrated head-mounted stereo pair, with both hands triangulated in 3D, finger joint angles, the head pose and the hands in a world frame.
 
 ## Install
+Needs Python 3.12 or newer.
 ```bash
 pip install git+https://github.com/arete-robotics/ego2lerobot
 # instructions from a vision-language model (Apple silicon):

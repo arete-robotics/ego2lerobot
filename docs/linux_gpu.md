@@ -39,7 +39,7 @@ steps more generically. Numbers are in the evaluation notes, on 26 to 34 steps p
 ```bash
 apt-get install -y libegl1 libgles2   # MediaPipe needs libEGL.so.1 even on a headless machine
 git clone https://github.com/arete-robotics/ego2lerobot && cd ego2lerobot
-python3 -m venv .venv && . .venv/bin/activate
+python3.12 -m venv .venv && . .venv/bin/activate   # Python 3.12 or newer; Ubuntu 22.04's python3 is 3.10
 pip install -e ".[caption-cuda,test]"
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 pytest -q
