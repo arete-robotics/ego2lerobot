@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Turn first-person video into LeRobot datasets: hand keypoints, wrist and grip actions, language instructions"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "Zhao Liu" }, { name = "Arete Robotics" }]
 keywords = ["robotics", "lerobot", "egocentric", "hand-pose", "imitation-learning", "dataset"]
-dependencies = ["lerobot[dataset]>=0.4", "mediapipe>=0.10", "av", "numpy", "pillow"]
+dependencies = ["lerobot[dataset]>=0.7", "mediapipe>=0.10", "av", "numpy", "pillow"]
 
 [project.optional-dependencies]
 caption = ["mlx-vlm>=0.3"]
