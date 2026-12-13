@@ -77,6 +77,17 @@ def test_hands_are_matched_across_views_even_when_handedness_differs():
     np.testing.assert_allclose(X[1], right_hand, atol=1e-6)
 
 
+def test_one_hand_in_different_slots_of_the_two_views_is_one_hand():
+    """The left view calls the only hand left, the right view calls it right: after matching, the other slot has no
+    hand in either view, so the QC must not count it as a hand seen in one view only."""
+    hand = hand_at([0.0, 0.15, 0.45])
+    lv, rv = views(hand, None)
+    rv = (rv[0][::-1], rv[1][::-1], rv[2][::-1])
+    X, epi, rep, reason, order_l, order_r = match_frame(RIG, lv, rv, Checks())
+    assert sorted(reason.tolist()) == [-1, 0]
+    np.testing.assert_allclose(X[int(np.argmax(reason == 0))], hand, atol=1e-6)
+
+
 def test_bad_matches_are_rejected():
     hand = hand_at([0.05, 0.12, 0.45])
     other = hand_at([0.0, 0.25, 0.45])  # a different hand lower in the image

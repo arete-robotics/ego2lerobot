@@ -66,12 +66,16 @@ def _share(mask: np.ndarray, of: np.ndarray | None = None) -> float | None:
 
 
 def frame_checks(kp2d: np.ndarray, kp3d: np.ndarray, valid: np.ndarray, width: int, height: int) -> dict:
-    """Per-frame, per-hand checks on delivered frames: kp2d (N, 2, 21, 3), kp3d (N, 2, 21, 3), valid (N, 2)."""
+    """Per-frame, per-hand checks on delivered frames: kp2d (N, 2, 21, 3), kp3d (N, 2, 21, 3), valid (N, 2).
+
+    Border cuts and pixel jitter use the frames where the hand has 2D keypoints (a score above 0): a stereo hand
+    can be valid in 3D, recovered from the right view, while the left view's keypoints are zeros."""
     valid = valid > 0
-    cut = np.stack([border_cut(kp2d[:, s, :, :2], width, height) for s in range(2)], 1) & valid
+    seen = valid & (kp2d[..., 2].max(-1) > 0)
+    cut = np.stack([border_cut(kp2d[:, s, :, :2], width, height) for s in range(2)], 1) & seen
     dist = np.linalg.norm(kp3d[:, :, 0], axis=-1)
     far = ((dist < DIST_RANGE[0]) | (dist > DIST_RANGE[1])) & valid
-    px = np.stack([wrist_residual(kp2d[:, s, 0, :2], valid[:, s]) for s in range(2)], 1)
+    px = np.stack([wrist_residual(kp2d[:, s, 0, :2], seen[:, s]) for s in range(2)], 1)
     m = np.stack([wrist_residual(kp3d[:, s, 0], valid[:, s]) for s in range(2)], 1)
     z = np.stack([wrist_residual(kp3d[:, s, 0, 2:], valid[:, s]) for s in range(2)], 1)
     return {"valid": valid, "cut": cut, "far": far, "jitter_px": px, "jitter_m": m, "jitter_z": z}
@@ -123,6 +127,14 @@ def problem_ranges(c: dict, fps: float, offset_s: float) -> list[dict]:
 
 
 # ---------- segment audit on the full hand track ----------
+
+def segmentation_track(labels, track: HandTrack, settings: dict) -> HandTrack:
+    """The track a video's episodes were cut on: `stereo --segment fixed` cuts where hands are labelled in 3D
+    (StereoLabels.as_track), everything else on `track` (for stereo, hands seen in either view)."""
+    if labels is not None and settings.get("segment") == "fixed":
+        return labels.as_track()
+    return track
+
 
 def audit_segments(track: HandTrack, settings: dict, exported: set, idle: set, steps: list[dict] | None = None,
                    unverified: set = frozenset(), coverage_name: str = "hand coverage") -> list[dict]:
@@ -327,8 +339,8 @@ def build_report(dataset: str | Path, cache: str | Path | None = None) -> dict:
             mine = [d for d in run.get("dropped", []) if d.get("video") == name]
             idle = {(d["start"], d["end"]) for d in mine if d.get("reason", "caption said idle") == "caption said idle"}
             unverified = {(d["start"], d["end"]) for d in mine if d.get("reason") == "caption not verified"}
-            segs = audit_segments(track, settings, exported, idle, entry.get("steps"), unverified,
-                                  "3D hand coverage" if stereo else "hand coverage")
+            segs = audit_segments(segmentation_track(labels.get(name), track, settings), settings, exported, idle,
+                                  entry.get("steps"), unverified, "3D hand coverage" if stereo else "hand coverage")
             dropped += [{"video": name, **{k: d[k] for k in ("start_s", "end_s", "kind", "reason")}} for d in segs if not d["kept"]]
             ranges += [{"video": name, **r} for r in video_ranges(track, segs)]
         videos.append(facts)

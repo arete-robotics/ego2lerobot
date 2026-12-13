@@ -188,6 +188,20 @@ def test_step_track_presence_comes_from_the_detections(gap_labels):
     assert np.isnan(track.world[GAP.start + 12: GAP.stop - 12]).all()  # no measured grip in the gap
 
 
+def test_qc_audits_stereo_fixed_segments_on_the_track_they_were_cut_on(gap_labels):
+    """stereo --segment fixed cuts where hands have 3D labels; the QC must rebuild the same segments, or delivered
+    episodes are reported as dropped ("not selected")."""
+    from ego2lerobot.qc import audit_segments, segmentation_track
+    from ego2lerobot.segments import find_segments
+    settings = {"segment": "fixed", "min_seconds": 3.0, "max_seconds": 15.0, "min_coverage": 0.7}
+    exported = {(s.start, s.end) for s in find_segments(gap_labels.as_track(), 3.0, 15.0, min_coverage=0.7)}
+    audit = audit_segments(segmentation_track(gap_labels, gap_labels.step_track(RIG), settings), settings, exported, set())
+    assert exported and all(d["kept"] for d in audit if (d["start"], d["end"]) in exported)
+    assert not [d for d in audit if d["kind"] == "not selected"]
+    seen_2d = audit_segments(gap_labels.step_track(RIG), settings, exported, set())  # what the QC did before
+    assert [d for d in seen_2d if d["kind"] == "not selected"]
+
+
 # ---------- the stereo command end to end, and the QC numbers ----------
 
 W, H = 640, 360  # per view; the calibration file is for 1920×1080 and is scaled to the video

@@ -74,6 +74,7 @@ def synthetic_episode(n: int = 60):
     right = t < 30
     valid[right, 1] = 1
     kp2d[right, 1, :, :2] = (400, 200)
+    kp2d[right, 1, :, 2] = 0.9
     kp2d[:10, 1, 0, 0] = 639        # cut by the right border in 10 of its 30 frames
     kp3d[right, 1, :, 2] = 0.5
     kp3d[20:30, 1, :, 2] = 2.0      # implausibly far in 10 of its 30 frames
@@ -193,3 +194,16 @@ def test_report_says_when_a_reviewer_named_the_steps(tmp_path):
     md = (dataset / "qc_report.md").read_text()
     assert "1/1 episodes named by a reviewer (human review); no model captions" in md
     assert "every step name was set by a reviewer" in md and "1/1 verified" not in md
+
+
+def test_a_3d_hand_without_left_view_keypoints_is_not_cut_by_the_border():
+    """Stereo: a hand recovered from the right view is valid in 3D while its left-view keypoints are zeros."""
+    n = 5
+    kp2d = np.zeros((n, 2, 21, 3))
+    kp2d[:, 1, :, :2], kp2d[:, 1, :, 2] = (320.0, 180.0), 0.9  # right hand seen in the middle of the left view
+    kp2d[3, 1, :, :2] = (0.0, 180.0)  # ... and at the edge in frame 3
+    kp3d = np.zeros((n, 2, 21, 3))
+    kp3d[..., 2] = 0.5
+    c = frame_checks(kp2d, kp3d, np.ones((n, 2)), 640, 360)
+    assert not c["cut"][:, 0].any() and c["cut"][:, 1].tolist() == [False, False, False, True, False]
+    assert np.isnan(c["jitter_px"][:, 0]).all()

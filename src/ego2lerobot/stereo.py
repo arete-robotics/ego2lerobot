@@ -252,12 +252,14 @@ def match_frame(rig: StereoRig, left, right, checks: Checks):
         slots = [a for a, *_ in found]
     X = np.full((2, 21, 3), np.nan)
     epi, rep = np.full(2, np.nan), np.full(2, np.nan)
-    reason = np.where((sl > 0) | (sr > 0), 1, -1)
     order_l, order_r = [0, 1], [0, 1]
-    for s, (a, b, x, e, r, why) in zip(slots, found):
-        X[s], epi[s], rep[s], reason[s] = x, e, r, why
+    for s, (a, b, *_) in zip(slots, found):
         order_l[s], order_l[1 - s] = a, 1 - a
         order_r[s], order_r[1 - s] = b, 1 - b
+    # a hand slot that no match filled: seen in one view (1) or in none (-1), after the views are put in hand order
+    reason = np.array([1 if sl[order_l[s]] > 0 or sr[order_r[s]] > 0 else -1 for s in range(2)])
+    for s, (a, b, x, e, r, why) in zip(slots, found):
+        X[s], epi[s], rep[s], reason[s] = x, e, r, why
     return X, epi, rep, reason, order_l, order_r
 
 
