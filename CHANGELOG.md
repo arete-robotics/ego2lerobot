@@ -62,7 +62,8 @@ The first release on PyPI. It covers everything since 0.1.0. Commit ids are in b
   frame. (0238033, c8647b1, ba4a897)
 - **Caption backends.** MLX on Apple silicon, Hugging Face transformers on an NVIDIA GPU (run end to end on an
   RTX 4090, including pre-quantized 4-bit checkpoints), or any OpenAI-compatible server such as vLLM through
-  `--caption-url`. (0238033, b318cce, 172a620, 9d18243)
+  `--caption-url`. (0238033, b318cce, 172a620, 9d18243) A server's key is read from `EGO2LEROBOT_CAPTION_API_KEY`;
+  the frames sent to it are cut from the original video, so they are not blurred. (8c62433)
 - **Filming advice** for chest-mounted cameras in `docs/capture_advice.md`. (32d886a)
 
 ### Changed
@@ -77,12 +78,38 @@ The first release on PyPI. It covers everything since 0.1.0. Commit ids are in b
 - Preview videos are encoded with OpenH264 (BSD) when it is available, instead of x264 (GPL). (34bf921, 4111291)
 - Links and the publisher name point to Arete Robotics. (119eda4, 7944e53, 0579102)
 - The package version is read from `ego2lerobot/__init__.py`, so the package and the QC report agree. (01c4888)
+- `run`, `stereo` and `robot` write only into a new or empty `--out`. `--overwrite` replaces a dataset written
+  before; a folder that holds the input videos, or that is not a LeRobot dataset, is never removed. Before, an existing
+  `--out` was deleted whatever it held. (e9f2d8c)
+- Settings that cannot work stop the command before any work: `--step` under 1, an odd `--width`, a negative
+  `--per-video`, `--min-coverage` outside 0 to 1, `--max-seconds` under twice `--min-seconds`. (e9f2d8c)
+- Hand track caches are named by the video's content, so two videos with one file name in different folders no
+  longer share a cache. Caches made by 0.1.0 are still used when their size and frame rate fit. (e9f2d8c)
 
 ### Fixed
 
 - `prepare` kept the source's time base on proxy frames, so frames of 60 fps phone video collapsed onto one
   timestamp. (c8647b1)
 - `--step-vocab auto` creates the dataset's parent folder before saving the list. (b2dcf40)
+- Frames are matched by their timestamps. In video with a variable frame rate, hand labels were written next to the
+  image of another frame; the stored frame rate is now true to time (25 fps with `--step 2` gives 12 fps without
+  speeding up), and `--segment fixed` captions take their frames from the right moment when a video does not start at
+  zero. (e9f2d8c)
+- Robot datasets with one arm, and `--episodes` subsets, load in LeRobot. `--episodes` writes a complete dataset
+  numbered from 0, and `meta/robot.json` lists the source numbers. Statistics come from LeRobot's own functions, and
+  each episode is one row group. `--render` takes source episode numbers and finds them in every metadata file.
+  (e9f2d8c)
+- Episodes shorter than two frames are skipped: LeRobot 0.7.1 could not write their metadata after ten longer ones.
+  (e9f2d8c)
+- Stereo IMU samples keep full precision, and each episode's IMU window stays inside the episode. (e9f2d8c)
+- `relabel` keeps other language annotations, updates the `task_index` statistics, keeps the model's labels as
+  `model_*` fields, and writes all files or none, with backups. `meta/step_vocab.json` says when
+  `--step-vocab auto` built no list. (3fbfd28)
+- Stereo QC: a single hand that the two cameras call by different sides is no longer counted twice, `--segment fixed`
+  episodes are no longer reported as dropped, and a hand placed in 3D from the right view alone is no longer counted
+  as cut by the border. (5ca4d69)
+- `verify` stops on an unknown or repeated `--claim`, says when no readable video backs a video claim, and reports
+  the difference of the first timestamps of a stereo pair beside the drift of its frame times. (8c62433)
 
 ## 0.1.0 (2026-10-12)
 
