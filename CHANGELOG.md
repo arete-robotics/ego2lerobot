@@ -88,6 +88,9 @@ The first release on PyPI. It covers everything since 0.1.0. Commit ids are in b
 
 ### Fixed
 
+- On macOS, dataset videos are written as H.264 (PyAV's default H.264 encoder, x264) instead of LeRobot's default
+  AV1. SVT-AV1 in PyAV's wheels can crash the process on macOS when an encoder is freed: three of seven test runs
+  stopped with SIGTRAP. Other systems keep LeRobot's default. (dfa56f2)
 - `prepare` kept the source's time base on proxy frames, so frames of 60 fps phone video collapsed onto one
   timestamp. (c8647b1)
 - `--step-vocab auto` creates the dataset's parent folder before saving the list. (b2dcf40)
