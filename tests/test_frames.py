@@ -124,3 +124,39 @@ def test_an_episode_of_one_frame_after_ten_longer_ones_is_left_out(tmp_path):
     summary = write_dataset(episodes, tmp_path / "ds", "local/test", width=32, step=1)
     assert summary["episodes"] == 10 and summary["skipped_short"] == 1 and summary["frames"] == 20
     assert LeRobotDataset("local/test", root=tmp_path / "ds").num_episodes == 10
+
+
+def test_videos_are_h264_on_macos_and_lerobots_default_elsewhere(tmp_path):
+    """LeRobot's default AV1 encoder (SVT-AV1 in PyAV's wheels) can crash the process on macOS when an encoder is
+    freed, so on macOS the export writes H.264. Other systems, and a LeRobot without `rgb_encoder`, keep LeRobot's
+    default."""
+    pytest.importorskip("lerobot")
+    import sys
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from ego2lerobot.camera import Camera
+    from ego2lerobot.export import Episode, video_encoder, write_dataset
+    from ego2lerobot.hands import HandTrack
+    from ego2lerobot.segments import Segment
+
+    assert video_encoder(LeRobotDataset.create, "linux") == {}
+    assert video_encoder(lambda repo_id, fps, features: None, "darwin") == {}
+    assert video_encoder(LeRobotDataset.create, "darwin")["rgb_encoder"].vcodec == "h264"
+
+    n = 8
+    video = write_video(tmp_path / "clip.mp4", list(range(n)))
+    track = HandTrack(np.zeros((n, 2, 21, 2), np.float32), np.zeros((n, 2, 21, 3), np.float32),
+                      np.zeros((n, 2), np.float32), 30.0, 32, 16)
+    camera = Camera.from_fov(32, 16, 90)
+    episodes = [Episode(video, camera, track, Segment(4 * k, 4 * k + 4, 1.0, 0.0), "test") for k in range(2)]
+    write_dataset(episodes, tmp_path / "ds", "local/test", width=32, step=1)
+    files = sorted((tmp_path / "ds" / "videos").rglob("*.mp4"))
+    assert files
+    with av.open(str(files[0])) as c:
+        codec = c.streams.video[0].codec_context.name
+    if sys.platform == "darwin":
+        assert codec == "h264"
+    else:
+        assert codec != "h264"  # LeRobot's default (AV1); the decoder's name depends on the build
+    assert LeRobotDataset("local/test", root=tmp_path / "ds").num_episodes == 2

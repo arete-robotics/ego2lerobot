@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .angles import ANGLE_NAMES, joint_angles
-from .export import LEFT_COLOUR, RIGHT_COLOUR, remove_empty_dirs
+from .export import LEFT_COLOUR, RIGHT_COLOUR, remove_empty_dirs, video_encoder
 from .export import features as mono_features
 from .hands import BONES, JOINTS, SIDES, end_effector
 from .segments import Segment
@@ -222,7 +222,8 @@ def write_stereo_dataset(episodes: list[StereoEpisode], out: str | Path, repo_id
     out = Path(out)
     clear_output(out)
     dataset = LeRobotDataset.create(repo_id=repo_id, fps=fps, features=features(width, height, imu_names, with_head), root=out,
-                                    robot_type="human_hands", use_videos=True)
+                                    robot_type="human_hands", use_videos=True,
+                                    **video_encoder(LeRobotDataset.create))
     every = max(1, len(episodes) // max(1, previews)) if preview_dir else 0
     meta, stats, parts, imu_slices = [], [], [], []
     for n, ep in enumerate(episodes):

@@ -73,6 +73,20 @@ def frames_between(video: Path, start: int, end: int, fps: float, width: int, he
     container.close()
 
 
+def video_encoder(create, platform: str | None = None) -> dict:
+    """Keyword arguments for LeRobotDataset.create that choose how camera videos are encoded. On macOS they are
+    H.264: LeRobot's default AV1 encoder (SVT-AV1 in PyAV's wheels) can crash the process when an encoder is freed
+    there. Elsewhere, and with a LeRobot that has no `rgb_encoder`, LeRobot's default is kept."""
+    import inspect
+    import sys
+
+    if (platform or sys.platform) != "darwin" or "rgb_encoder" not in inspect.signature(create).parameters:
+        return {}
+    from lerobot.configs.video import RGBEncoderConfig
+
+    return {"rgb_encoder": RGBEncoderConfig(vcodec="h264")}
+
+
 def remove_empty_dirs(root: Path) -> None:
     """Remove `root` and the folders below it if they hold no files (LeRobot leaves an empty images/<camera>/ behind
     when frames go into videos)."""
@@ -105,7 +119,8 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
     out = Path(out)
     clear_output(out)
     dataset = LeRobotDataset.create(repo_id=repo_id, fps=fps, features=features(width, height), root=out,
-                                    robot_type="human_hands", use_videos=True)
+                                    robot_type="human_hands", use_videos=True,
+                                    **video_encoder(LeRobotDataset.create))
     every = max(1, len(episodes) // max(1, previews)) if preview_dir else 0
     blurrer = None
     if blur_faces:
