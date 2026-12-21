@@ -88,6 +88,11 @@ The first release on PyPI. It covers everything since 0.1.0. Commit ids are in b
 
 ### Fixed
 
+- The quantiles in `meta/stats.json` (q01, q10, q50, q90, q99) are taken over all frames. LeRobot combines each
+  episode's quantiles: 0.4 to 0.6 average them, 0.7 keeps the lowest and the highest. Neither is a quantile of the
+  dataset, so quantile normalisation was off: on the 211-episode sample, 41% of frames fell outside the averaged q01
+  to q99 of the right hand's height. This applies to `run`, `stereo`, `robot` and `relabel`. min, max, mean, std and
+  count are unchanged. (9b85e89)
 - On macOS, dataset videos are written as H.264 (PyAV's default H.264 encoder, x264) instead of LeRobot's default
   AV1. SVT-AV1 in PyAV's wheels can crash the process on macOS when an encoder is freed: three of seven test runs
   stopped with SIGTRAP. Other systems keep LeRobot's default. (dfa56f2)
