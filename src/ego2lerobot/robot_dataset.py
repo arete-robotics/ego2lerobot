@@ -9,7 +9,8 @@ Columns added per frame:
                           hand: 35° of the pointing direction only), on frames where the hand was tracked or that lie
                           in a gap of at most 0.5 s filled by interpolation
 
-Statistics of the new columns are computed and aggregated over episodes with LeRobot's own functions. The human
+Statistics of the new columns are computed and aggregated over episodes with LeRobot's own functions; the quantiles in
+meta/stats.json (q01 to q99, every column) are then taken over all frames (ego2lerobot.stats). The human
 end-effector action of the source dataset is dropped (it is the next frame's observation.hands.ee). Videos are
 hard-linked when source and output are on the same disk, and copied otherwise.
 """
@@ -165,6 +166,8 @@ def _convert(src: Path, out: Path, robot: str, hands: str, pitch: float, orienta
     for c in new_cols:
         stats[c] = {k: v.tolist() for k, v in overall[c].items()}
     (out / "meta" / "stats.json").write_text(json.dumps(stats, indent=4))
+    from .stats import fix_quantiles
+    fix_quantiles(out)  # aggregate_stats (and delete_episodes) average per-episode quantiles
 
     # meta/episodes: per-episode statistics for the new columns
     for ep_file in sorted((src / "meta" / "episodes").rglob("*.parquet")):

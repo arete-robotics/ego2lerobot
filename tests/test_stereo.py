@@ -216,6 +216,8 @@ def test_export_writes_both_views_calibration_stats_and_preview(tmp_path):
     info = json.loads((meta / "info.json").read_text())["features"]
     assert {"observation.images.left", "observation.images.right", "observation.extrinsics", "observation.imu"} <= set(info)
     assert (meta / "imu" / "episode_000000.csv").exists() and (tmp_path / "prev" / "episode_000000.mp4").exists()
+    from test_stats import assert_quantiles_over_frames
+    assert_quantiles_over_frames(tmp_path / "ds", min_features=6)
 
 
 def test_imu_of_an_episode_stays_inside_it_and_keeps_full_precision(tmp_path):

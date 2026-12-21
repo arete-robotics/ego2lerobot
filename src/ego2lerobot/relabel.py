@@ -141,6 +141,9 @@ def relabel(dataset: Path, names: dict[int, str], source: str = "human review") 
             if "task_index" in stats:
                 from lerobot.datasets.compute_stats import aggregate_stats
                 overall = aggregate_stats([{"task_index": ep_stats[e]} for e in sorted(ep_stats)])["task_index"]
+                from .stats import frame_quantiles  # quantiles over all frames, not averaged over episodes
+                task_of = {e: index[by_episode[e]] for e in lengths}
+                overall.update(frame_quantiles(np.concatenate([np.full(lengths[e], task_of[e]) for e in sorted(lengths)])))
                 stats["task_index"] = {k: np.asarray(v).tolist() for k, v in overall.items()}
                 stage(stats_path).write_text(json.dumps(stats, indent=4))
         tp = meta / "tasks.parquet"

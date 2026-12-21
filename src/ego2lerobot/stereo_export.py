@@ -286,6 +286,8 @@ def write_stereo_dataset(episodes: list[StereoEpisode], out: str | Path, repo_id
                 "tracked": round(float((ep.head.status[in_range] == 1).mean()), 3) if in_range else 0.0,
                 "parts": sorted({int(p) for p in ep.head.part[in_range]})}
     dataset.finalize()
+    from .stats import fix_quantiles
+    fix_quantiles(out)  # LeRobot averages per-episode quantiles; take them over all frames
     remove_empty_dirs(out / "images")
     meta_dir = out / "meta"
     for index, imu, t0, t1 in imu_slices:

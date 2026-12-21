@@ -135,6 +135,11 @@ def test_task_index_statistics_follow_the_new_numbers(tmp_path, clip, monkeypatc
     relabel(out, {1: info[0]["task"]})  # both episodes now have the first one's name: task_index 0 everywhere
     stats = json.loads((out / "meta" / "stats.json").read_text())
     assert stats["task_index"]["max"] == [0] and stats["task_index"]["mean"] == [0.0]
+    assert [stats["task_index"][q] for q in ("q01", "q10", "q50", "q90", "q99")] == [[0.0]] * 5
     eps = pq.read_table(sorted(out.glob("meta/episodes/*/*.parquet"))[0]).to_pylist()
     assert [e["stats/task_index/max"] for e in eps] == [[0], [0]]
     assert pq.ParquetFile(sorted(out.glob("data/*/*.parquet"))[0]).metadata.num_row_groups == 2  # one per episode
+    from test_stats import assert_quantiles_over_frames
+    assert_quantiles_over_frames(out)
+    relabel(out, {0: "a new first name"})  # two tasks again, numbered afresh
+    assert_quantiles_over_frames(out)

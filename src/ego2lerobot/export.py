@@ -178,6 +178,8 @@ def write_dataset(episodes: list[Episode], out: str | Path, repo_id: str, width:
                      "source": {"video": ep.video.name, "start_frame": ep.segment.start, "end_frame": ep.segment.end},
                      **({"privacy": privacy} if privacy else {}), **ep.info})
     dataset.finalize()
+    from .stats import fix_quantiles
+    fix_quantiles(out)  # LeRobot averages per-episode quantiles; take them over all frames
     remove_empty_dirs(out / "images")
     (out / "meta" / "episodes_info.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     summary = {"episodes": len(meta), "frames": sum(m["frames"] for m in meta), "fps": fps,

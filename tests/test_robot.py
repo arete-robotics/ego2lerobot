@@ -146,6 +146,8 @@ def test_convert_writes_lerobot_columns(hands_dataset, tmp_path):
     assert info["robot_type"] == "bi_franka" and info["features"]["observation.state"]["names"][0] == "left_joint1"
     stats = json.loads((out / "meta" / "stats.json").read_text())
     assert stats["observation.state"]["count"] == [240] and len(stats["observation.state"]["q99"]) == 16
+    from test_stats import assert_quantiles_over_frames
+    assert_quantiles_over_frames(out, min_features=10)  # quantiles over all frames, every column
     ep_meta = pq.read_table(sorted((out / "meta" / "episodes").rglob("*.parquet"))[0])
     assert "stats/observation.state/q50" in ep_meta.column_names and "stats/action/mean" in ep_meta.column_names
     assert pq.ParquetFile(sorted((out / "data").rglob("*.parquet"))[0]).metadata.num_row_groups == 8  # one per episode
@@ -177,6 +179,10 @@ def test_some_episodes_make_a_complete_dataset_numbered_from_zero(hands_dataset,
     ds = load(out)
     assert ds.meta.total_episodes == 2 and len(ds) == 60
     assert [int(ds[i]["episode_index"]) for i in (0, 59)] == [0, 1] and [int(ds[i]["index"]) for i in (0, 59)] == [0, 59]
+    from test_stats import assert_quantiles_over_frames
+    # delete_episodes averages quantiles too. It also keeps min, max and mean of episode_index and index from before
+    # the renumbering (LeRobot 0.7.1); ego2lerobot leaves those as LeRobot wrote them
+    assert_quantiles_over_frames(out, min_features=10, stale=("episode_index", "index"))
     assert ds[59]["observation.images.ego"].shape == (3, 32, 64)  # its videos are there
     assert json.loads((out / "meta" / "info.json").read_text())["splits"] == {"train": "0:2"}
     assert json.loads((out / "meta" / "robot.json").read_text())["source_episodes"] == [5, 6]
