@@ -427,7 +427,7 @@ def main(argv=None) -> None:
                    help="both: two arms side by side; left or right: one arm")
     b.add_argument("--orientation", choices=["topdown", "hand"], default="topdown",
                    help="topdown: the gripper points down and turns with the hand; hand: it copies the hand's whole "
-                        "orientation (monocular hand depth makes this noisy)")
+                        "orientation (labels from one camera do not give it reliably)")
     b.add_argument("--pitch", type=float, default=45.0, help="how far the head camera looks down, degrees")
     b.add_argument("--overwrite", action="store_true", help="replace the dataset already at --out")
     b.add_argument("--episodes", type=int, nargs="+",
