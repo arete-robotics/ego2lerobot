@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.0 (2026-12-14)
+## 1.0.0 (2026-12-22)
 
-The first release on PyPI. It covers everything since 0.1.0. Commit ids are in brackets.
+It covers everything since 0.1.0. Commit ids are in brackets.
 
 ### New
 
